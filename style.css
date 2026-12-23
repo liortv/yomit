@@ -266,3 +266,4 @@ dialog p { color: var(--dim); margin-top: 8px; }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
 .shift .when { display: block; }
 .demo-card .rank { margin-top: 12px; color: var(--dim); font-size: 16px; }
+.demo-card .btn[aria-pressed=true] { background: var(--main); border-color: var(--mint); color: #fff; }

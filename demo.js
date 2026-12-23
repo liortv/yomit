@@ -1,11 +1,13 @@
 'use strict';
-/* מצב בדיקה: the address with #demo at the end. Four ranks of made-up people, workers that choose by themselves, and a pretend server
-   that lives only in the memory of this page. It follows the same rules as server/setup.sql.
-   While DEMO is true nothing is read from the phone's storage, nothing is written to it, and nothing is sent anywhere:
+/* מצב בדיקה: a ready world of made-up people, workers that choose by themselves, and a pretend server that lives only in the memory
+   of this page. It follows the same rules as server/setup.sql. It opens only from the screen of the dev.
+   Before it opens, the real server is asked one thing: does this phone belong to the dev (demoAllowed). After that, while DEMO is true,
+   nothing is read from the phone's storage, nothing is written to it, and nothing is sent anywhere:
    read() and write() use FAKE, the hours are never opened, and fetch is switched off. */
 const DEMO = location.hash === '#demo';
 const FAKE = new Map();
-const B = { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], mine: {}, phones: [], codes: {}, on: true, sneak: false, tools: false, news: [], n: 0 };
+const B = { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], mine: {}, phones: [], codes: {}, on: true, sneak: false, tools: false, news: [], n: 0, last: {}, gone: false, timer: 0 };
+let realFetch = window.fetch.bind(window);
 if (DEMO) window.fetch = () => Promise.reject(new TypeError('demo'));
 
 const demoToken = () => hex(crypto.getRandomValues(new Uint8Array(32)));
@@ -51,6 +53,7 @@ const DEMO_ALL = {
     B.mine[p.id] = p_token;
     return { status, name: p.name, role: p.role };
   },
+  logout(args, d) { if (d) { d.status = 'off'; if (B.mine[d.person] === d.token) delete B.mine[d.person]; } return { ok: true }; },
   state({ p_week, p_app }, d) {
     const p = d && personOf(d.person);
     if (!p?.active || d.status === 'off') return { error: 'out' };
@@ -127,7 +130,7 @@ const DEMO_BOSS = {
     if (B.shifts.some((s) => s.week === p_to)) return { error: 'notempty' };
     const list = B.shifts.filter((s) => s.week === p_from), days = Math.round((dateOf(p_to) - dateOf(p_from)) / 864e5);
     if (!list.length) return { error: 'empty' };
-    B.weeks[p_to] ||= 'draft'; B.shifts.push(...list.map((s) => ({ ...s, id: demoId(), week: p_to, day: addDays(s.day, days) }))); return { ok: true };
+    B.weeks[p_to] ||= 'draft'; B.shifts.push(...list.map((s) => ({ ...s, id: demoId(), set: false, week: p_to, day: addDays(s.day, days) }))); return { ok: true };
   },
   person_add({ p_name }) {
     const name = tidy(p_name, 40);
@@ -210,7 +213,7 @@ function news(text) {
 function demoRace() {
   let s = choosable().filter((x) => x.need > inside(x).length && canTake(x).length > x.need - inside(x).length).sort((a, b) => (a.need - inside(a).length) - (b.need - inside(b).length))[0];
   if (!s) {
-    s = choosable().find((x) => inside(x).some((k) => botsFree().some((p) => p.id === k.person)) && canTake(x).length);
+    s = choosable().find((x) => !x.set && inside(x).some((k) => botsFree().some((p) => p.id === k.person)) && canTake(x).length);
     if (!s) return false;
     const out = inside(s).find((k) => botsFree().some((p) => p.id === k.person)); demoDrop(s.id, out.person); news(`${say(personOf(out.person), 'ביטל', 'ביטלה')} את ${shiftName(s)}. התפנה מקום.`);
   }
@@ -229,14 +232,14 @@ function demoSneak(shift, me) {
 }
 function demoTick() {
   if (!B.on || document.hidden) return;
-  const dice = Math.random(), few = (p) => B.picks.filter((k) => k.person === p.id && choosable().some((s) => s.id === k.shift)).length < 4;
+  const dice = Math.random(), few = (p) => B.picks.filter((k) => k.person === p.id && choosable().some((s) => s.id === k.shift)).length < 6;
   const free = choosable().filter((s) => inside(s).length < s.need && canTake(s).some(few));
   if (dice < .25 && demoRace()) { /* told already */ }
   else if (free.length && dice < .9) {
     const s = oneOf(free), p = oneOf(canTake(s).filter(few)); demoTake(s.id, p.id, false);
     news(`${say(p, 'בחר', 'בחרה')} את ${shiftName(s)}.${inside(s).length >= s.need ? ' המשמרת מלאה וננעלה.' : ''}`);
   } else {
-    const k = oneOf(B.picks.filter((x) => botsFree().some((p) => p.id === x.person) && choosable().some((s) => s.id === x.shift))); if (!k) return;
+    const k = oneOf(B.picks.filter((x) => botsFree().some((p) => p.id === x.person) && choosable().some((s) => s.id === x.shift && !s.set))); if (!k) return;
     demoDrop(k.shift, k.person); news(`${say(personOf(k.person), 'ביטל', 'ביטלה')} את ${shiftName(B.shifts.find((s) => s.id === k.shift))}. התפנה מקום.`);
   }
   if (!T.busy) loadTeam();
@@ -270,9 +273,13 @@ async function demoSteal() {
 }
 /* ---------- being someone else ---------- */
 function demoBe(person, token = B.mine[person.id]) {
-  /* A worker without a phone in the app gets the message from the manager, so the name and the code are filled in. */
-  write(KEY_TEAMLINK, !isTop(person.role) ? JSON.stringify({ code: person.code, name: person.name }) : null);
-  write(KEY_NEWTOKEN, null); write(KEY_TEAM, token || null);
+  /* No codes here: whoever has no phone in the app right now, like a new worker or someone who left, simply gets one. */
+  if (!B.devices.some((d) => d.token === token && d.status !== 'off')) {
+    token = demoToken(); for (const d of B.devices) if (d.person === person.id && d.status === 'ok' && !isTop(person.role)) d.status = 'off';
+    B.mine[person.id] = token; B.devices.push({ id: demoId(), person: person.id, token, label: 'הטלפון הזה', status: 'ok' });
+  }
+  B.last[person.role] = person.id;
+  write(KEY_TEAMLINK, null); write(KEY_NEWTOKEN, null); write(KEY_TEAM, token);
   T.data = null; T.note = ''; T.offline = ''; B.asking = person.id; B.sneak = false;
   draw(true); loadTeam();
 }
@@ -288,8 +295,12 @@ function demoPanel() {
   const phones = B.phones.filter((x) => personOf(x.person).active && B.devices.some((d) => d.token === x.token && d.status !== 'off'));
   newsBox.el = h('ul', { class: 'news', 'aria-live': 'off' }, B.news.map((t) => h('li', {}, t)));
   const extra = phones.some((x) => x.token === now);
-  return h('section', { class: 'card glass demo-card' }, h('h2', {}, 'מי אני עכשיו?'),
-    RANKS.map((rank) => [rank, B.people.filter((p) => p.active && p.role === rank)]).filter(([, l]) => l.length).map(([rank, l]) => h('div', {}, h('p', { class: 'rank' }, `${RANK[rank]}: ${RANK_CAN[rank]}`), h('div', { class: 'chips' }, l.map((p) => chip(p.name, me?.id === p.id && !extra, () => demoBe(p)))))),
+  const of = (rank) => B.people.filter((p) => p.active && p.role === rank), role = me?.role, group = (p) => B.groups.find((g) => g.leader === p.id || g.members.includes(p.id))?.name;
+  const as = (rank, text) => h('button', { class: 'btn', 'aria-pressed': String(role === rank), onclick: () => { const l = of(rank), p = l.find((x) => x.id === B.last[rank]) || l[0]; if (p) demoBe(p); else toast('אין עכשיו ראש צוות. המנהל בוחר אותו ב"קבוצות וראשי צוות".'); } }, text);
+  return h('section', { class: 'card glass demo-card' }, h('h2', {}, 'עולם הבדיקה'),
+    as('manager', 'תראה לי בתור מנהל'), as('leader', 'תראה לי בתור ראש צוות'), as('worker', 'תראה לי בתור עובד'), role === 'dev' ? null : as('dev', 'חזרה למסך המתכנת'),
+    me ? h('p', { class: 'rank' }, `עכשיו אתה רואה מה ש${me.name} רואה. ${RANK[role]}: ${RANK_CAN[role]}.`) : null,
+    role === 'leader' || role === 'worker' ? h('div', { class: 'chips' }, of(role).map((p) => chip(group(p) ? `${p.name}, ${group(p)}` : p.name, me.id === p.id && !extra, () => demoBe(p)))) : null,
     !phones.length ? null : h('div', { class: 'chips' },
       phones.map((x) => chip(`${personOf(x.person).name}, טלפון חדש`, x.token === now, () => demoBe(personOf(x.person), x.token)))),
     h('h2', { class: 'gap' }, 'מה הבוטים עושים'), newsBox.el,
@@ -298,34 +309,68 @@ function demoPanel() {
       me && !isTop(me.role) ? chip('שבוט יקדים אותי', B.sneak, () => { B.sneak = !B.sneak; draw(true); if (B.sneak) toast('עכשיו לחץ "אני רוצה לעבוד". בוט ילחץ רגע לפניך.'); }) : null,
       me && me.role !== 'dev' ? chip('לנסות לעשות מה שאסור לי', false, demoSteal) : null,
       chip('טלפון חדש מנסה להיכנס', false, () => { const p = me && !isTop(me.role) ? me : oneOf(B.people.filter((x) => x.bot && x.active)); if (p) { demoNewPhone(p); toast(`טלפון חדש של ${p.name} מחכה לאישור`); } }),
-      chip('מדריך התקנה: סמסונג', false, () => openGuide('android', true)), chip('מדריך התקנה: אייפון', false, () => openGuide('iphone', true)))));
+      chip('מדריך התקנה: סמסונג', false, () => openGuide('android', true)), chip('מדריך התקנה: אייפון', false, () => openGuide('iphone', true)))),
+    h('button', { class: 'btn danger', onclick: demoWipe }, 'מחק את כל הבדיקה'));
 }
 
 /* ---------- start and end ---------- */
-function leaveDemo() { history.replaceState(null, '', location.pathname); location.reload(); }
-function startDemo() {
-  const add = (name, role, she) => { const p = { id: demoId(), name, role, she, bot: role === 'worker', active: true, code: demoCode(role) }, token = demoToken(); B.people.push(p); B.mine[p.id] = token; B.devices.push({ id: demoId(), person: p.id, token, label: role === 'worker' ? 'טלפון של בוט' : 'הטלפון הזה', status: 'ok' }); return p; };
-  const dev = add('המתכנת', 'dev'); add('אבא', 'manager'); const bots = [['דנה', true], ['רון', false], ['מאיה', true], ['עומר', false], ['ליאת', true], ['תומר', false]].map(([n, she]) => add(n, 'worker', she));
-  const now = weekOf(today()), next = addDays(now, 7), fill = (week) => { for (let i = 0; i < 6; i++) for (const [starts, ends, title, need] of i === 5 ? [['08:00', '14:00', 'בוקר', 1]] : [['08:00', '16:00', 'בוקר', 2], ['16:00', '23:00', 'ערב', i % 2 ? 1 : 2]]) B.shifts.push({ id: demoId(), week, day: addDays(week, i), starts, ends, title, need }); };
-  /* This week is finished and closed, the next one is open, and the one after it waits for the manager. */
-  B.weeks[now] = 'locked'; fill(now); B.shifts.forEach((s, i) => { for (let j = 0; j < s.need; j++) B.picks.push({ shift: s.id, person: bots[(i * 2 + j) % 6].id }); });
-  for (let n = 14; n > 5; n--) B.backups.push({ n: ++B.n, day: addDays(today(), -n), kind: 'daily', time: '23:07', data: demoSnap() });
-  B.weeks[next] = 'open'; fill(next);
-  const open = choosable();
-  for (let n = 5; n > 0; n--) { demoTake(open[(5 - n) * 2].id, bots[n].id, false); B.backups.push({ n: ++B.n, day: addDays(today(), -n), kind: 'daily', time: '23:07', data: demoSnap() }); }
-  B.backups.push({ n: ++B.n, day: today(), kind: 'daily', time: demoNow().slice(11), data: demoSnap() });
-  /* Made-up hours and wages: the older days are already on the pretend server, and the last three are only "on the phone". */
-  const rates = [4500, 5000, 4500, 5500, 4800, 5000], on = (n) => [bots[n % 6], bots[(n * 2 + 1) % 6]].filter((p, i, l) => l.indexOf(p) === i);
-  for (let n = 45; n > 3; n--) { const day = addDays(today(), -n); if (dateOf(day).getDay() === 6) continue;
-    const list = on(n), amount = 20000 + n % 5 * 5000; B.tips.push({ shift: `old${n}`, day, place: 'בית קפה לדוגמה', amount });
-    list.forEach((p, i) => B.hours.push({ source: `old${n}/${i}`, shift: `old${n}`, person: p.id, name: p.name, place: 'בית קפה לדוגמה', day, min: 300 + (n + i) % 4 * 30, rate: rates[bots.indexOf(p)], tip: n > 6 ? Math.floor(amount / list.length) : null })); }
-  state = clean({ workers: [...bots.slice(0, 3).map((p, i) => ({ id: `w${i}`, name: p.name, rate: rates[i] / 100 })), { id: 'w9', name: 'אבי', rate: 45 }], places: [{ id: 'p0', name: 'בית קפה לדוגמה', note: '' }],
-    shifts: [3, 2, 1].map((n) => ({ id: `new${n}`, date: addDays(today(), -n), placeId: 'p0', tip: 200 + n * 50, rows: [{ id: `new${n}a`, workerId: `w${n - 1}`, min: 330, rate: rates[n - 1] / 100 }, { id: `new${n}b`, workerId: 'w9', min: 300, rate: 45 }] })) });
-  B.groups = [{ id: demoId(), name: 'צוות בוקר', leader: bots[1].id, members: [bots[0].id, bots[2].id, bots[3].id], shifts: true, hours: true, wages: false }]; demoRanks();
-  B.news = ['הבוטים מתחילים לבחור...']; T.week = next; T.anyway = true;
+const leaveDemo = (to = '') => { history.replaceState(null, '', location.pathname + to); location.reload(); };
+/* Only the phone of the dev may open this, and the real server is the one that says so. This is the one question that leaves the phone. */
+async function demoAllowed() {
+  let token = null; try { token = localStorage.getItem(KEY_TEAM); } catch { /* then there is none */ }
+  if (!/^[0-9a-f]{64}$/.test(token || '')) return 'no';
+  try {
+    const r = await realFetch(`${SERVER.url}/rest/v1/rpc/yomit_state`, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: { apikey: SERVER.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_token: token, p_app: VERSION }), signal: AbortSignal.timeout?.(12000) });
+    return !r.ok ? 'net' : (await r.json())?.me?.role === 'dev' ? 'yes' : 'no';
+  } catch { return 'net'; }
+}
+/* One press, and nothing is left: the people, the shifts, the wages, and the pretend server itself. */
+function demoWipe() {
+  clearInterval(B.timer); FAKE.clear(); state = blank(); newsBox.el = null;
+  Object.assign(B, { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], mine: {}, phones: [], codes: {}, news: [], last: {}, asking: null, gone: true });
+  T.turn++; T.data = null; T.week = null; T.note = ''; T.offline = '';
+  draw(); window.scrollTo(0, 0);
+}
+const demoGone = () => [h('section', { class: 'empty glass' }, h('h2', {}, 'הבדיקה נמחקה'), h('p', {}, 'לא נשאר ממנה כלום. העובדים והמשמרות האמיתיים לא השתנו.'),
+  h('button', { class: 'btn primary', onclick: () => leaveDemo('#t') }, 'חזרה לסידור האמיתי'), h('button', { class: 'btn', onclick: () => location.reload() }, 'עולם בדיקה חדש'))];
+async function startDemo() {
+  $('main').replaceChildren(h('section', { class: 'empty glass' }, h('h2', {}, 'פותח את עולם הבדיקה...')));
+  const may = await demoAllowed();
+  if (may === 'no') { leaveDemo(); return; }
+  if (may === 'net') { $('main').replaceChildren(h('section', { class: 'empty glass' }, h('h2', {}, 'אין חיבור לשרת'), h('p', {}, 'צריך אינטרנט כדי לפתוח את עולם הבדיקה.'), h('button', { class: 'btn primary', onclick: () => location.reload() }, 'לנסות שוב'), h('button', { class: 'btn plain', onclick: () => leaveDemo() }, 'חזרה ליומית'))); return; }
+  demoWorld();
   document.documentElement.classList.add('demo');
-  document.body.prepend(h('div', { id: 'strip', role: 'note' }, h('b', {}, 'מצב בדיקה – הכל מזויף'), h('button', { onclick: leaveDemo }, 'צא ממצב בדיקה')));
+  document.body.prepend(h('div', { id: 'strip', role: 'note' }, h('b', {}, 'מצב בדיקה – הכל מזויף'), h('button', { onclick: () => leaveDemo('#t') }, 'צא ממצב בדיקה')));
+  showTeam(); demoNewPhone(personOf(B.groups[0].members[1]));
+  B.timer = setInterval(demoTick, 5000);
+}
+function demoWorld() {
+  const add = (name, role, she) => { const p = { id: demoId(), name, role, she, bot: role === 'worker', active: true, code: demoCode(role) }, token = demoToken(); B.people.push(p); B.mine[p.id] = token; B.devices.push({ id: demoId(), person: p.id, token, label: role === 'worker' ? 'טלפון של בוט' : 'הטלפון הזה', status: 'ok' }); return p; };
+  const dev = add('המתכנת', 'dev'); add('המנהל', 'manager'); const bots = (list) => list.map(([n, she]) => add(n, 'worker', she));
+  /* Two groups that lead and work, and two workers that are in no group. */
+  const early = bots([['רון', false], ['דנה', true], ['עומר', false], ['מאיה', true]]), late = bots([['ליאת', true], ['תומר', false], ['נועה', true], ['יובל', false]]), [shira, itay] = bots([['שירה', true], ['איתי', false]]);
+  const all = [...early, ...late, shira, itay], rate = new Map(all.map((p, i) => [p.id, [5500, 4500, 5000, 4800][i % 4]])), place = 'בית קפה לדוגמה', now = weekOf(today());
+  const snap = (n) => B.backups.push({ n: ++B.n, day: addDays(today(), -n), kind: 'daily', time: n ? '23:07' : demoNow().slice(11), data: demoSnap() });
+  const paid = (shift, day, list, min, amount, shared = true) => {
+    B.tips.push({ shift, day, place, amount });
+    list.forEach((p, i) => B.hours.push({ source: `${shift}/${i}`, shift, person: p.id, name: p.name, place, day, min: min + i % 2 * 30, rate: rate.get(p.id), tip: shared ? Math.floor(amount / list.length) : null }));
+  };
+  /* Every shift is full, and every one already has hours, a wage and a tip. In the week that has not come yet too, so there is something to look at. */
+  const fill = (week, turn) => { for (let i = 0; i < 6; i++) for (const [starts, ends, title, need, team, min] of i === 5 ? [['08:00', '14:00', 'בוקר', 3, [...early, shira], 330]] : [['08:00', '16:00', 'בוקר', 3, [...early, shira], 450], ['16:00', '23:00', 'ערב', 3, [...late, itay], 390]]) {
+    const s = { id: demoId(), week, day: addDays(week, i), starts, ends, title, need, set: true }, list = Array.from({ length: need }, (_, j) => team[(i * need + j + turn) % team.length]);
+    B.shifts.push(s); for (const p of list) B.picks.push({ shift: s.id, person: p.id }); paid(`demo${s.id}`, s.day, list, min, 24000 + (i + turn) % 4 * 6000);
+  } };
+  B.weeks[now] = 'locked'; fill(now, 0); for (let n = 14; n > 5; n--) snap(n);
+  /* Three small extra shifts next week still have room, to try choosing. The bots choose there too. */
+  const next = addDays(now, 7); B.weeks[next] = 'open'; fill(next, 1); for (let n = 5; n > 0; n--) snap(n);
+  for (const [i, starts, ends, need] of [[1, '17:00', '21:00', 2], [2, '10:00', '14:00', 2], [4, '17:00', '20:00', 1]]) B.shifts.push({ id: demoId(), week: next, day: addDays(next, i), starts, ends, title: 'תגבור', need });
+  snap(0);
+  /* The weeks before: the last two tips still wait to be shared, and three shifts are only "on the phone" of the manager. */
+  for (let n = 40; n > 4; n--) { const day = addDays(now, -n); if (dateOf(day).getDay() !== 6) paid(`old${n}`, day, [all[n % 10], all[(n + 3) % 10], all[(n + 7) % 10]], 300 + n % 4 * 30, 20000 + n % 5 * 5000, n > 6); }
+  state = clean({ workers: [...[early[1], late[1], shira].map((p, i) => ({ id: `w${i}`, name: p.name, rate: rate.get(p.id) / 100 })), { id: 'w9', name: 'אבי', rate: 45 }], places: [{ id: 'p0', name: place, note: '' }],
+    shifts: [4, 3, 2].map((n, i) => ({ id: `new${n}`, date: addDays(now, -n), placeId: 'p0', tip: 200 + n * 50, rows: [{ id: `new${n}a`, workerId: `w${i}`, min: 330, rate: rate.get([early[1], late[1], shira][i].id) / 100 }, { id: `new${n}b`, workerId: 'w9', min: 300, rate: 45 }] })) });
+  const group = (name, [leader, ...members], wages) => ({ id: demoId(), name, leader: leader.id, members: members.map((p) => p.id), shifts: true, hours: true, wages });
+  B.groups = [group('צוות בוקר', early, false), group('צוות ערב', late, true)]; demoRanks();
+  B.news = ['הבוטים מתחילים לבחור...']; T.week = now; T.anyway = true;
   write(KEY_TEAM, B.mine[dev.id]); B.asking = dev.id;
-  showTeam(); demoNewPhone(bots[3]);
-  setInterval(demoTick, 5000);
 }

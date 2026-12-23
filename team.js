@@ -101,11 +101,12 @@ const openTeam = () => { go('sidur'); loadTeam(); };
 
 /* ---------- the screen ---------- */
 function sidurScreen() {
+  if (DEMO && B.gone) return demoGone();
   const foot = teamShell && !DEMO && (!T.data?.me || isBoss()) ? h('button', { class: 'btn plain', onclick: () => leaveShell() }, 'למנהל: רישום שעות ושכר') : null;
   const extra = teamShell && !DEMO ? h('button', { class: 'btn plain', onclick: () => openGuide() }, 'איך להתקין') : null;
   const body = !teamToken() ? loginCard() : !T.data ? [h('section', { class: 'empty glass' }, h('h2', {}, T.offline || 'טוען את הסידור...'), T.offline ? h('button', { class: 'btn', onclick: () => loadTeam() }, 'לנסות שוב') : null)]
     : T.data.status === 'waiting' ? waitingCard() : weekCards();
-  return [DEMO ? demoPanel() : null, ...body, teamShell && !DEMO ? installBanner() : null, foot, extra];
+  return [DEMO ? demoPanel() : null, ...body, teamShell && !DEMO ? installBanner() : null, foot, extra, teamToken() ? h('button', { class: 'btn', onclick: leaveTeam }, 'יציאה מסידור העבודה') : null];
 }
 function loginCard() {
   const l = teamLink(), note = T.note ? h('section', { class: 'card glass alert' }, h('p', {}, T.note)) : null;
@@ -143,6 +144,17 @@ async function enterTeam(name, code) {
     return '';
   }
   return why('again');
+}
+/* Leaving the schedule, to enter with another code. The server switches this phone off, and the hours on the phone are not touched. */
+async function leaveTeam() {
+  const token = teamToken(), role = T.data?.me?.role;
+  if (!token || !await ask('לצאת מסידור העבודה?', `כדי להיכנס שוב תצטרך להקליד קוד${isTop(role) ? ', אז ודא שהקוד שמור אצלך' : ''}. המשמרות שלך בסידור נשארות, והשעות שרשומות בטלפון לא נמחקות.`, 'כן, לצאת', true)) return;
+  const r = await call('logout', { p_token: token });
+  if (r.error && !await ask('השרת לא ענה', isTop(role) ? 'אפשר לצאת בטלפון הזה בכל זאת.' : 'אם תצא עכשיו, בכניסה הבאה המנהל יצטרך לאשר את הטלפון. עדיף לנסות שוב כשיש אינטרנט.', 'לצאת בכל זאת', true)) return;
+  if (token !== teamToken()) return;
+  for (const k of [KEY_TEAM, KEY_TEAMLAST, KEY_TEAMLINK, KEY_NEWTOKEN]) write(k, null);
+  T.turn++; T.data = null; T.week = null; T.note = ''; T.offline = '';
+  draw(); window.scrollTo(0, 0); toast('יצאת מהסידור');
 }
 const waitingCard = () => [h('section', { class: 'empty glass' }, h('h2', {}, 'מחכים לאישור של המנהל'), h('p', {}, `שלום ${T.data.name}. הקוד הזה כבר נכנס מטלפון אחר, אז המנהל צריך לאשר את הטלפון הזה.`), h('p', {}, 'המסך יתעדכן לבד אחרי האישור.'), h('button', { class: 'btn', onclick: () => loadTeam() }, 'לבדוק עכשיו'))];
 
@@ -307,8 +319,8 @@ function editGroup(g, done) {
 }
 
 /* ---------- only the dev ---------- */
-const NEED_SERVER = 8; /* the version of setup.sql that this app needs */
-const HISTORY = ['9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
+const NEED_SERVER = 9; /* the version of setup.sql that this app needs */
+const HISTORY = ['10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
 function openDev() {
   const box = h('div', {}), when = (t) => (t ? `${dayName(t.slice(0, 10))}, ${t.slice(11, 16)}` : 'עוד לא');
   let live = 'בודק...';
@@ -320,16 +332,18 @@ function openDev() {
       if (!await ask(`למנות את ${p.name} למנהל?`, `${p.name} יראה את השעות והשכר של כולם, מיד.${boss ? ` ${boss.name} יהפוך לעובד רגיל, ויראה רק את שלו.` : ''}`, 'כן, למנות', true)) return;
       const r = await act('manager_set', { p_person: p.id }, 'המנהל הוחלף'); if (r) { fill(); showCode(r); }
     };
-    box.replaceChildren(h('section', { class: 'card glass' }, h('h2', {}, 'המנהל'), h('p', {}, boss ? `המנהל עכשיו: ${boss.name}. רק אתה יכול להחליף אותו.` : 'אין עכשיו מנהל.'), pick, h('button', { class: 'btn', onclick: appoint }, 'למנות למנהל')),
+    box.replaceChildren(DEMO ? '' : h('section', { class: 'card glass' }, h('h2', {}, 'מצב בדיקה'), h('p', {}, 'עולם מוכן עם בוטים, שתי קבוצות ושבועיים של משמרות, שעות, שכר וטיפים. לא נוגע בעובדים האמיתיים, ולא נשמר בשרת.'), h('button', { class: 'btn primary', onclick: () => { location.hash = 'demo'; } }, 'לפתוח את עולם הבדיקה')),
+      h('section', { class: 'card glass' }, h('h2', {}, 'המנהל'), h('p', {}, boss ? `המנהל עכשיו: ${boss.name}. רק אתה יכול להחליף אותו.` : 'אין עכשיו מנהל.'), pick, h('button', { class: 'btn', onclick: appoint }, 'למנות למנהל')),
       h('section', { class: 'card glass' }, h('h2', {}, 'גרסאות'), line('הטלפון הזה', '', String(VERSION)), line('באתר', '', live), line('השרת', d.server < NEED_SERVER ? 'כדאי להריץ שוב את setup.sql' : '', String(d.server)), d.phones.map((p) => line(p.name, p.label, p.app ? `גרסה ${p.app}` : 'לא ידוע')),
         h('details', {}, h('summary', {}, 'מה היה בכל גרסה'), HISTORY.map((t) => h('p', {}, t)))),
       h('section', { class: 'card glass' }, h('h2', {}, 'השרת'), line('גיבוי אחרון', '', when(d.backup)), line('ביקור אחרון נגד הירדמות', '', when(d.visit))),
-      h('section', { class: 'card glass' }, h('h2', {}, 'כלים'), DEMO ? null : h('button', { class: 'btn', onclick: () => { location.hash = 'demo'; } }, 'מצב בדיקה'), h('button', { class: 'btn', onclick: openCheck }, 'בדיקת אבטחה'), teamShell ? null : h('button', { class: 'btn', onclick: () => { win.close(); go('more'); } }, 'הגדרות הטלפון הזה')));
+      h('section', { class: 'card glass' }, h('h2', {}, 'כלים'), h('button', { class: 'btn', onclick: openCheck }, 'בדיקת אבטחה'), teamShell ? null : h('button', { class: 'btn', onclick: () => { win.close(); go('more'); } }, 'הגדרות הטלפון הזה')));
   };
   const win = sheet('מתכנת', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
   fill();
   fetch(`sw.js?now=${Date.now()}`, { cache: 'no-store' }).then((r) => r.text()).then((x) => { live = x.match(/yomit-(\d+)/)?.[1] || 'לא ידוע'; }, () => { live = 'לא נבדק'; }).then(() => { if (win.el.isConnected) fill(); });
-}async function openRestore() {
+}
+async function openRestore() {
   const r = await act('backups', {});
   if (!r) return;
   const now = T.data.now.slice(0, 10);

@@ -1,0 +1,19 @@
+# Builds the server from tests/setup.sql with made-up people, and tries to see and change the wage of someone else.
+# Green: everything was blocked. Red: something got through, or a secret key was put in one of the files.
+name: security
+on:
+  push:
+  schedule:
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  attack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm install --prefix tests --no-save --ignore-scripts --no-audit --no-fund @electric-sql/pglite@0.5.4
+      - name: A worker tries to reach the wages of others
+        run: node tests/run.mjs

@@ -155,6 +155,18 @@ async function attack(devCode, managerCode) {
     ok('no code is kept, only its mark', !(await db.query("select string_agg(p::text, '') || (select string_agg(d::text, '') from yomit.devices d) || (select coalesce(string_agg(l::text, ''), '') from yomit.log l) t from yomit.people p")).rows[0].t.match(new RegExp(`${A.code}|${fresh.code}|${managerCode}|${managerCode.replace(/-/g, "")}|${devCode.replace(/-/g, "")}|${boss}`)), 0);
   }
   r = await rpc('person_remove', { p_token: boss, p_person: idA }); ok('a removed worker sees no wages, and the manager keeps them', (await wage(a3)).error === 'out' && (await wage(boss)).rows.some((x) => x.rate === 7777), 0); ok('a removed worker is out', r.ok && (await see(a3)).error === 'out' && !JSON.stringify((await see(boss)).shifts).includes('Dana'), r);
+  /* leaving */
+  {
+    const P = await rpc('person_add', { p_token: boss, p_name: 'Leaver' }), one = newToken(), two = newToken(), three = newToken(), out1 = (t) => rpc('logout', { p_token: t });
+    await login('Leaver', P.code, one); r = await login('Leaver', P.code, two); ok('before leaving, another phone waits', r.status === 'waiting', r);
+    for (const t of [newToken(), null, '', "' or 1=1 --", P.code]) await out1(t);
+    ok('a stranger CAN NOT throw anyone out', (await see(one)).status === 'ok' && (await see(boss)).status === 'ok', 0);
+    await out1(two); ok('a waiting phone that leaves switches off only itself', (await see(one)).status === 'ok' && (await see(two)).error === 'out', 0);
+    await out1(one); r = await see(one); ok('after leaving, the phone sees nothing', r.error === 'out' && (await wage(one)).error === 'out', r);
+    r = await login('Leaver', P.code, one); ok('the old token can not come back', r.error === 'again', r);
+    r = await login('Leaver', P.code, three); ok('the same code enters again without an approval', r.status === 'ok' && (await see(boss)).status === 'ok', r);
+    await rpc('person_remove', { p_token: boss, p_person: (await see(boss)).people.find((p) => p.name === 'Leaver').id });
+  }
   await ranks({ ok, login, see, wage, devCode, boss, idM, D, S2 });
   if (window.db) { /* guessing codes */
     let slow = 0; for (let i = 0; i < 14; i++) { r = await login('Yossi', String(100000000 + i), newToken(), '9.9.9.9'); if (r.error === 'slow') slow++; } ok('guessing is stopped after 10 mistakes', slow === 4, slow);
@@ -232,7 +244,7 @@ async function ranks({ ok, login, see, wage, devCode, boss, idM, D, S2 }) {
 
   /* the dev */
   r = await wage(dev); ok('the dev sees everything the manager sees', r.role === 'dev' && /6111/.test(str(r)) && /6555/.test(str(r)) && /6444/.test(str(r)) && r.tips.length > 0, r);
-  r = await rpc('state', { p_token: dev, p_week: D, p_app: 8 }); ok('and the versions', r.dev.server === 8 && r.dev.phones.some((x) => x.app === 8) && r.people.length > 5, r.dev);
+  r = await rpc('state', { p_token: dev, p_week: D, p_app: 8 }); ok('and the versions', r.dev.server === 9 && r.dev.phones.some((x) => x.app === 8) && r.people.length > 5, r.dev);
   r = await rpc('manager_set', { p_token: dev, p_person: idDev }); ok('the dev stays the dev', r.error === 'rank', r);
   await group(boss, { p_id: null, p_name: 'Two', p_leader: ID.Shir, p_members: [ID.Noa], p_wages: true });
   const top = await rpc('manager_set', { p_token: dev, p_person: ID.Shir }); ok('the dev appoints another manager', top.ok && /^[2-9a-z]{12}$/.test(top.code), top);

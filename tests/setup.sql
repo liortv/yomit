@@ -237,8 +237,18 @@ begin
   return jsonb_build_object('status', v_status, 'name', v.name, 'role', v.role);
 end $$;
 
+-- Leaving. Only the phone that asks is switched off, so the same code can enter again without waiting for an approval.
+create or replace function public.yomit_logout(p_token text) returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare v_person uuid;
+begin
+  update yomit.devices set status = 'off' where token_hash = yomit.mark(p_token) and status <> 'off' returning person_id into v_person;
+  if v_person is not null then perform yomit.note(v_person, 'logout', '{}'); end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
 -- ---------- what everyone sees ----------
-create or replace function yomit.version() returns int language sql immutable set search_path = '' as $$ select 8 $$;
+create or replace function yomit.version() returns int language sql immutable set search_path = '' as $$ select 9 $$;
 drop function if exists public.yomit_state(text, date); -- the one from before version 8
 create or replace function public.yomit_state(p_token text, p_week date default null, p_app int default null) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$

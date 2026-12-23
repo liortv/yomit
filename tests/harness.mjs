@@ -1,6 +1,6 @@
 /* A real Postgres with the same setup.sql that goes to the server. Used by lab.html in the browser and by run.mjs on GitHub. */
 export async function harness(PGlite, sql) {
-  const g = globalThis; g.window ??= g;
+  const g = globalThis;
   const db = g.db = await PGlite.create();
   /* What Supabase has before our file runs, including its habit of opening every new function to everyone. */
   await db.exec(`create role anon nologin; create role authenticated nologin; grant usage on schema public to anon, authenticated;

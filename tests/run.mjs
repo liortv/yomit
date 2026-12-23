@@ -8,8 +8,9 @@ import { harness } from './harness.mjs';
 
 const here = import.meta.dirname, root = process.env.GITHUB_WORKSPACE || here;
 const first = await harness(PGlite, await readFile(join(here, 'setup.sql'), 'utf8'));
-(0, eval)(await readFile(join(here, 'attack.js'), 'utf8') + '\n;globalThis.attack = attack;');
-const { list, failed } = await globalThis.attack(first[0]);
+/* attack.js is written for a page, so it is given a window. A global one would make the database think that it is in a browser. */
+const attack = new Function('window', await readFile(join(here, 'attack.js'), 'utf8') + '\n;return attack;')(globalThis);
+const { list, failed } = await attack(first[0]);
 for (const [name, good, got] of list) console.log(good ? '  blocked / ok ' : '  !!! FAILED   ', name, got);
 
 const SECRET = [/sb_secret_[A-Za-z0-9_-]{8,}/, /eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/, /postgres(?:ql)?:\/\/[^\s'"]+:[^\s'"]+@/, /BEGIN [A-Z ]*PRIVATE KEY/];

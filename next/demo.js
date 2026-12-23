@@ -6,7 +6,7 @@
    read() and write() use FAKE, the hours are never opened, and fetch is switched off. */
 const DEMO = location.hash === '#demo';
 const FAKE = new Map();
-const B = { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], mine: {}, stopped: false, on: true, sneak: false, tools: false, news: [], n: 0, last: {}, gone: false, timer: 0 };
+const B = { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], places: [], reports: [], back: null, mine: {}, stopped: false, on: true, sneak: false, tools: false, news: [], n: 0, last: {}, gone: false, timer: 0 };
 let realFetch = window.fetch.bind(window);
 if (DEMO) window.fetch = () => Promise.reject(new TypeError('demo'));
 
@@ -64,7 +64,7 @@ const DEMO_ALL = {
     return { status: 'ok', me: { name: p.name, role: p.role }, now: demoNow(), week, state: shown && state ? state : 'none',
       open: Object.keys(B.weeks).filter((w) => B.weeks[w] === 'open' && w >= weekOf(today())).sort(),
       shifts: shown ? B.shifts.filter((s) => s.week === week).sort((a, b) => (a.day + a.starts).localeCompare(b.day + b.starts)).map((s) => ({ id: s.id, day: s.day, starts: s.starts, ends: s.ends, title: s.title, need: s.need, past: started(s), who: inside(s).map(who) })) : [],
-      ...(p.role === 'dev' ? { dev: { server: NEED_SERVER, stopped: B.stopped, visit: demoNow(), backup: demoNow(), phones: B.devices.filter((y) => y.status === 'ok').map((y) => ({ name: personOf(y.person).name, label: y.label, app: y.app || VERSION - (y.id.length % 2) })) } } : {}),
+      ...(p.role === 'dev' ? { dev: { server: NEED_SERVER, stopped: B.stopped, back: B.back, visit: demoNow(), backup: demoNow(), phones: B.devices.filter((y) => y.status === 'ok').map((y) => ({ name: personOf(y.person).name, label: y.label, app: y.app || VERSION - (y.id.length % 2) })) } } : {}),
       ...(boss ? { groups: B.groups.map((g) => ({ ...g, members: [...g.members] })), people: B.people.filter((x) => x.active).sort((a, b) => RANKS.indexOf(a.role) - RANKS.indexOf(b.role)).map((x) => ({ id: x.id, name: x.name, role: x.role, mine: x.id === p.id, phone: x.role === 'dev' && p.role !== 'dev' ? null : B.devices.findLast((y) => y.person === x.id && y.status === 'ok')?.label || null })) } : {}) };
   },
 };
@@ -78,6 +78,8 @@ function demoRanks() {
   for (const g of B.groups) g.members = g.members.filter((id) => personOf(id)?.active && personOf(id).role === 'worker');
 }
 const DEMO_WORKER = {
+  report_add({ p_id, p_text, p_app }, me) { if (!B.reports.some((x) => x.id === p_id)) B.reports.unshift({ id: p_id, person: me.id, text: p_text, app: p_app, at: demoNow(), state: 'new', [me.role]: true }); return { ok: true }; },
+  reports(args, me) { const all = isTop(me.role); return { ok: true, all, can: me.role === 'dev', list: B.reports.filter((x) => all || x.person === me.id).map((x) => ({ id: x.id, at: x.at, app: x.app, text: x.text, state: x.state, mine: x.person === me.id, name: all ? personOf(x.person).name : null, role: all ? personOf(x.person).role : null, fresh: all && !x[me.role] })) }; },
   pick({ p_shift }, me) { if (B.sneak) demoSneak(p_shift, me.id); return demoTake(p_shift, me.id, false); },
   unpick: ({ p_shift }, me) => demoDrop(p_shift, me.id),
   /* Who gets which row. On the real server the database itself does this. */
@@ -154,6 +156,13 @@ const DEMO_BOSS = {
   },
   group_remove({ p_id }) { B.groups = B.groups.filter((g) => g.id !== p_id); demoRanks(); return { ok: true }; },
   /* Everyone in the test world and nobody else. The real people are not here, and these are not in the real list. */
+  places: () => ({ ok: true, list: B.places.map((x) => ({ ...x })) }),
+  place_save({ p_id, p_name, p_note, p_gone }) {
+    const name = tidy(p_name), x = B.places.find((y) => y.id === p_id); if (!name) return { error: 'bad' };
+    if (!p_gone && B.places.some((y) => y !== x && !y.gone && samePerson(y.name, name))) return { error: 'place' };
+    const y = x || { id: demoId() }; if (!x) { if (p_id) return { error: 'gone' }; B.places.push(y); } Object.assign(y, { name, note: tidy(p_note, 120), gone: p_gone }); return { ok: true, id: y.id };
+  },
+  reports_seen(args, me) { for (const x of B.reports) x[me.role] = true; return { ok: true }; },
   users(args, me) {
     const on = B.people.filter((p) => p.active), n = (r) => on.filter((p) => p.role === r).length;
     return { ok: true, role: me.role, count: { dev: n('dev'), manager: n('manager'), leader: n('leader'), worker: n('worker'), all: on.length },
@@ -193,7 +202,8 @@ const demoStrong = (c) => !!c && c.length >= 10 && /[a-z]/.test(c) && /\d/.test(
 const DEMO_DEV = {
   /* The bots are not real phones, so two of them are shown as if they are open now. */
   online({ p_token }) { const me = B.devices.find((d) => d.token === p_token).person; return { ok: true, list: B.people.filter((p) => p.active && (p.id === me || !isTop(p.role))).slice(0, 3).map((p) => ({ name: p.name, role: p.role, label: B.devices.findLast((d) => d.person === p.id && d.status === 'ok')?.label || 'אנדרואיד', mine: p.id === me })) }; },
-  power({ p_stop }) { B.stopped = p_stop; return { ok: true, stopped: p_stop }; },
+  power({ p_stop, p_back = null }) { B.stopped = p_stop; B.back = p_stop ? p_back : null; return { ok: true, stopped: p_stop, back: B.back }; },
+  report_state({ p_id, p_state }) { const x = B.reports.find((r) => r.id === p_id); if (!x) return { error: 'gone' }; x.state = p_state; return { ok: true }; },
   manager_set({ p_person, p_code }) {
     const p = personOf(p_person); if (!p?.active) return { error: 'gone' };
     if (isTop(p.role)) return { error: 'rank' };
@@ -354,7 +364,7 @@ async function demoAllowed() {
 /* One press, and nothing is left: the people, the shifts, the wages, and the pretend server itself. */
 function demoWipe() {
   clearInterval(B.timer); FAKE.clear(); state = blank(); newsBox.el = null;
-  Object.assign(B, { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], mine: {}, stopped: false, news: [], last: {}, asking: null, gone: true });
+  Object.assign(B, { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], places: [], reports: [], back: null, mine: {}, stopped: false, news: [], last: {}, asking: null, gone: true });
   T.turn++; T.data = null; T.week = null; T.note = ''; T.offline = '';
   layers.splice(1); draw(); window.scrollTo(0, 0); sync();
 }

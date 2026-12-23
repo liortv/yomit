@@ -190,7 +190,7 @@ button.card span { flex: 1; } button.card small { display: block; color: var(--d
 .file { position: relative; } .file input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 label, .label { display: block; margin: 14px 0 6px; color: var(--dim); font-size: 16px; }
 .file.btn { color: var(--text); font-size: 18px; margin: 10px 0 0; display: grid; place-items: center; }
-input, select {
+input, select, textarea {
   display: block; width: 100%; min-width: 0; height: 54px; padding: 0 14px; font: inherit; color: var(--text);
   background: var(--field); border: 1px solid var(--edge); border-radius: 16px; -webkit-appearance: none; appearance: none; -webkit-user-select: text; user-select: text;
 }
@@ -282,3 +282,30 @@ dialog p { color: var(--dim); margin-top: 8px; }
 .demo-card .btn[aria-pressed=true] { background: var(--main); border-color: var(--mint); color: #fff; }
 .item.danger { color: #FFC7BF; } .item:disabled { opacity: .55; } .row.user > .item.more { margin-top: 10px; border-top: 1px solid var(--line); }
 .menu-tiles { margin: 14px 0 0; } .menu-tiles + .card { margin-top: 14px; } .quiet { color: var(--mint) !important; font-weight: 700; }
+
+/* ---------- one week, each day once ---------- */
+.week-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; } .week-head h2 { font-size: 25px; } .week-head span { color: var(--dim); }
+.week > .btn.plain { margin-top: 2px; }
+.week-state { margin-top: 14px; padding: 12px 14px; border-radius: 18px; background: var(--faint); } .week-state p { color: var(--dim); font-size: 16px; }
+.day { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.day-head { display: flex; align-items: center; gap: 10px; min-height: 48px; } .day-head h3 { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: 20px; } .day-head > span { color: var(--dim); font-size: 16px; }
+.day-add { flex: none; display: grid; place-items: center; width: 48px; height: 48px; border-radius: 16px; background: var(--faint); border: 1px solid var(--edge); color: var(--mint); }
+.day-head h3 span { white-space: nowrap; } .day.today .day-head h3 { color: var(--mint); }
+
+/* ---------- the menus of the dev and of the manager ---------- */
+.bottom-head { margin: 26px 4px 12px; font-size: 22px; } .tile.strong { min-height: 104px; border: 2px solid var(--mint); } .tile.strong strong { font-size: 24px; } .tile.strong > svg { color: var(--mint); }
+.part { margin-top: 20px; } .part > h2 { font-size: 20px; color: var(--mint); } .part > .card { margin: 10px 0 0; } .part .menu-tiles { margin-top: 10px; }
+.tile.stop { border-color: rgb(255 150 135 / .6); } .tile.stop strong { color: #FFC7BF; }
+.small-rows .item { min-height: 50px; font-size: 16px; } .small-rows .item small { font-size: 14px; }
+
+/* ---------- closing the app, and an older version ---------- */
+.btn[aria-pressed=true] { background: var(--main); border-color: var(--mint); color: #fff; } .btn[aria-pressed=true] small { color: #fff; }
+.past.picked { border: 2px solid var(--mint); } .past .top b { font-size: 24px; } .size { padding: 3px 14px; border-radius: 14px; font-size: 18px; font-weight: 700; background: var(--faint); border: 1px solid var(--edge); } .size.big { background: rgb(255 150 135 / .18); color: #FFC7BF; }
+.say { font-size: 19px; font-weight: 700; } .say.good { color: var(--mint) !important; } .say.bad { color: #FFB4A8 !important; }
+.warn { margin-top: 16px; padding: 16px; border-radius: 20px; background: #7A1D16; border: 2px solid #FF9687; color: #fff; text-align: start; } .warn b { font-size: 21px; } .warn p { margin: 8px 0 0 !important; color: #fff !important; }
+
+/* ---------- messages ---------- */
+textarea { height: auto; min-height: 120px; padding: 12px 14px; line-height: 1.4; resize: none; text-align: start; }
+.report { text-align: start; } .message > small { color: var(--dim); font-size: 15px; } .message .top b { min-width: 0; overflow-wrap: anywhere; } .said { color: var(--text) !important; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.message .chips { margin-top: 10px; } .message .chips button { flex: 1; padding: 0 8px; } span.state { flex: none; padding: 2px 12px; border-radius: 12px; font-size: 15px; font-weight: 700; background: var(--faint); border: 1px solid var(--edge); }
+span.state.doing { background: var(--gold); color: #241A00; } span.state.done { background: var(--mint); color: #05251B; }

@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 16;
+const VERSION = 17;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -333,7 +333,7 @@ function homeScreen() {
   const tile = (name, sub, pic, open, cls = '') => h('button', { class: `tile glass ${cls}`, onclick: open }, icon(pic), h('span', {}, h('strong', {}, name), h('small', {}, sub)));
   return [
     h('section', { class: 'hello' }, h('h2', {}, hour < 5 ? 'לילה טוב' : hour < 12 ? 'בוקר טוב' : hour < 18 ? 'צהריים טובים' : 'ערב טוב'), h('p', {}, dayName(now))),
-    installBanner(),
+    installBanner(), newsCard(),
     h('button', { class: 'sum-card glass', onclick: () => (day.length === 1 ? openShift(day[0]) : show('days')()) },
       h('span', { class: 'sum-name' }, 'היום'),
       day.length ? h('span', { class: 'split' }, stat('עבדו', String(people(day))), stat('שעות', clock(t.min)), stat('הרווחנו', money(t.all))) : h('span', { class: 'none' }, 'עוד לא נרשמה משמרת היום')),
@@ -347,7 +347,7 @@ function homeScreen() {
       tile('משמרות ושעות', 'משמרות שנרשמו, סיכום חודשי והעברה לשרת', 'days', openHours, 'wide'),
       teamOn() ? tile('סידור עבודה', 'מי עובד מתי, ושעות ושכר של כולם', 'team', openTeam, 'wide') : null,
       tile('הגדרות', 'גיבוי, סיסמה, התקנה והתנתקות', 'more', show('more'), 'wide')),
-    checksBanner(), backupBanner()];
+    checksBanner(), backupBanner(), reportTile()];
 }
 const bossPhone = () => { try { const d = JSON.parse(read(KEY_TEAMLAST)).data; T.data ||= d; return d.me.role === 'manager'; } catch { return false; } };
 /* Chrome tells us when the app can be installed. The iPhone never does, so there we explain how. */
@@ -491,11 +491,31 @@ function openHours() {
   const win = sheet('משמרות ושעות', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
   win.layer.shown = fill; fill();
 }
+/* Where the hours are written, the list of the phone is shown, and it is the same as the one on the server. Without the hours, straight from the server. */
 function openPlaces() {
-  const box = h('div', {});
-  const fill = () => { const list = state.places.filter((p) => !p.gone); box.replaceChildren(h('p', {}, list.length ? 'לחץ על מקום כדי לשנות או למחוק.' : 'עוד אין מקומות.'), list.length ? h('section', { class: 'card glass' }, list.map((p) => item(p.name, p.note, () => openPlace(p), p.checks.length))) : ''); };
-  const win = sheet('מקומות עבודה', h('div', {}, h('button', { class: 'btn primary big', onclick: () => openPlace(null) }, '+ מקום חדש', why1('שם, וגם כתובת אם רוצים')), box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
-  win.layer.shown = fill; fill();
+  const box = h('div', {}); let error = '';
+  const fill = () => {
+    const list = (onPhone() ? state.places : T.places || []).filter((p) => !p.gone);
+    box.replaceChildren(error ? h('p', { class: 'error' }, error) : '', h('p', {}, list.length ? 'לחץ על מקום כדי לשנות או למחוק.' : 'עוד אין מקומות.'), list.length ? h('section', { class: 'card glass' }, list.map((p) => item(p.name, p.note, () => (onPhone() ? openPlace(p) : farPlace(p, load)), p.checks?.length))) : '');
+  };
+  const load = async () => { fill(); const r = await syncPlaces(); error = r?.error && r.error !== 'manager' ? (onPhone() && r.error === 'net' ? 'אין אינטרנט. מה שתשנה יישמר בטלפון, ויעבור לשרת אחר כך.' : why(r.error)) : ''; if (win.el.isConnected) fill(); };
+  const win = sheet('מקומות העבודה', h('div', {}, h('button', { class: 'btn primary', onclick: () => (onPhone() ? openPlace(null) : farPlace(null, load)) }, '+ מקום חדש', why1('שם, וגם כתובת אם רוצים')), box, h('p', {}, 'הרשימה משותפת למתכנת ולמנהל.'), h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  win.layer.shown = load; load();
+}
+/* A place on the server only, for whoever came just for the schedule. */
+function farPlace(p, done) {
+  const name = h('input', { type: 'text', id: 'f-name', maxlength: '60', autocomplete: 'off' }), note = h('input', { type: 'text', id: 'f-note', maxlength: '120', autocomplete: 'off' }), error = h('p', { class: 'error', role: 'alert' });
+  name.value = p?.name || ''; note.value = p?.note || '';
+  const send = async (b, gone) => {
+    if (!readable(tidy(name.value))) { error.textContent = 'צריך לכתוב שם.'; return; }
+    b.disabled = true; const r = await call('place_save', { p_token: teamToken(), p_id: p?.id || null, p_name: gone ? p.name : tidy(name.value), p_note: gone ? p.note : tidy(note.value, 120), p_gone: gone }); b.disabled = false;
+    if (r.error) { error.textContent = why(r.error); return; }
+    win.close(); toast(gone ? 'נמחק' : 'נשמר'); done();
+  };
+  const win = sheet(p ? 'עריכת מקום' : 'מקום חדש', h('div', {}, h('label', { for: 'f-name' }, 'שם המקום'), name, h('label', { for: 'f-note' }, 'כתובת או הערה (לא חובה)'), note, error,
+    h('button', { class: 'btn primary', onclick: (e) => send(e.currentTarget, false) }, 'שמירה'),
+    p ? h('button', { class: 'btn danger', onclick: async (e) => { const b = e.currentTarget; if (await ask(`למחוק את ${p.name}?`, 'המשמרות שכבר נרשמו שם יישארו. המקום רק לא יופיע במשמרות חדשות.', 'כן, למחוק', true)) send(b, true); } }, 'מחיקה') : null,
+    h('button', { class: 'btn plain', onclick: () => win.close() }, 'ביטול')));
 }
 function moreScreen() {
   const last = Number(read('yomit.backup.real')) || 0;
@@ -630,7 +650,7 @@ function openShift(shift, unsaved, start = {}) {
   drawPlaces(); drawAdders(); drawChecks(); rows.append(...draft.rows.map(rowBox)); count();
   box.append(checks, h('label', { for: 'f-date' }, 'תאריך'), date, h('div', { class: 'label' }, 'מקום'), places,
     h('div', { class: 'label' }, 'מי עבד וכמה שעות'), rows, h('div', { class: 'label' }, 'הוספת עובד למשמרת'), adders,
-    teamOn() ? h('p', { class: 'hint' }, `חסר מישהו? עובד חדש מוסיפים במקום אחד: סידור עבודה, למטה, ${myRole() === 'dev' ? 'כניסת המתכנת' : 'ניהול'}, עובדים ומקומות.`) : null,
+    teamOn() ? h('p', { class: 'hint' }, `חסר מישהו? עובד חדש מוסיפים במקום אחד: סידור עבודה, למטה, עובדים.`) : null,
     h('label', { for: 'f-tip' }, 'טיפ של היום (₪)'), tip,
     isNew ? null : h('button', { class: 'btn danger', onclick: remove }, 'מחיקת המשמרת'),
     h('div', { class: 'foot' }, h('div', { class: 'top' }, split, total), error,
@@ -649,7 +669,7 @@ function resumeDraft() {
 }
 
 /* ---------- workers and places ---------- */
-/* Only for a worker that is on this phone and not on the server. Everyone else is in "כל המשתמשים", and a new one is added in openAdd (team.js). */
+/* Only for a worker that is on this phone and not on the server. Everyone else is in "כל העובדים", and a new one is added in openAdd (team.js). */
 function openWorker(w) {
   const name = h('input', { type: 'text', id: 'f-name', maxlength: '60', autocomplete: 'off' }), rate = h('input', { type: 'text', inputmode: 'decimal', id: 'f-rate', autocomplete: 'off' });
   const error = h('p', { class: 'error', role: 'alert' });
@@ -682,13 +702,13 @@ function openPlace(p, then) {
     if (p && (p.name !== n || p.note !== about)) item.checks = [];
     item.name = n; item.note = about;
     if (!p) state.places.push(item);
-    save(); win.close(); draw(true); then?.(item); if (!then) toast('נשמר');
+    save(); win.close(); draw(true); then?.(item); if (!then) toast('נשמר'); syncPlaces();
   };
   const remove = async () => {
     const used = state.shifts.some((s) => s.placeId === p.id);
     if (!await ask(`למחוק את ${p.name}?`, used ? 'המשמרות שכבר נרשמו שם יישארו. המקום רק לא יופיע במשמרות חדשות.' : 'המקום יימחק מהרשימה.', 'כן, למחוק', true)) return;
-    if (used) p.gone = true; else state.places = state.places.filter((x) => x !== p);
-    save(); win.close(); draw(true); toast('נמחק');
+    if (used || kept(KEY_PLACES)[p.id]) p.gone = true; else state.places = state.places.filter((x) => x !== p);
+    save(); win.close(); draw(true); toast('נמחק'); syncPlaces();
   };
   const checks = h('div', {}, (p?.checks || []).map((c) => h('div', { class: 'check' }, h('span', { class: 'tag' }, 'לבדוק'), h('p', {}, c.text))));
   const win = sheet(p ? 'עריכת מקום' : 'מקום חדש', h('div', {}, checks, h('label', { for: 'f-name' }, 'שם המקום'), name, h('label', { for: 'f-note' }, 'כתובת או הערה (לא חובה)'), note, error,
@@ -996,7 +1016,7 @@ async function start() {
   for (;;) {
     part ||= await choosePart();
     if (part === 'team') {
-      const left = showTeam(asked); if (fromDemo) await openDevAgain(); if (guide) { guide = false; await openGuide(); }
+      const left = showTeam(asked); if (fromDemo) await openDevAgain(); await afterTry(); if (guide) { guide = false; await openGuide(); }
       if (await left === 'back') { write(KEY_MODE, null); part = null; continue; }
     }
     if (guide && apple) { guide = false; await openGuide(); }
@@ -1004,7 +1024,7 @@ async function start() {
     if (!locked || await lockScreen(asked || part === 'team')) break;
     if (part !== 'team') { write(KEY_MODE, null); part = null; }
   }
-  ready = true; draw();
+  ready = true; draw(); if (teamToken()) syncPlaces(); await afterTry();
   if (fromDemo && hold) { go('sidur'); await openDevAgain(); }
   const pending = read(KEY_CODE) !== null, added = await adding;
   if (added) { draw(true); toast(`נטענו ${added} משמרות`); }

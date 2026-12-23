@@ -118,6 +118,7 @@ create table if not exists yomit.devices (
   seen timestamptz not null default now()
 );
 alter table yomit.devices add column if not exists app int; -- the version of the app on that phone
+alter table yomit.devices add column if not exists here timestamptz; -- when the app was last open on its screen
 
 
 create table if not exists yomit.weeks (
@@ -312,7 +313,7 @@ begin
 end $$;
 
 -- ---------- what everyone sees ----------
-create or replace function yomit.version() returns int language sql immutable set search_path = '' as $$ select 13 $$;
+create or replace function yomit.version() returns int language sql immutable set search_path = '' as $$ select 14 $$;
 drop function if exists public.yomit_state(text, date); -- the one from before version 8
 create or replace function public.yomit_state(p_token text, p_week date default null, p_app int default null) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
@@ -356,13 +357,23 @@ begin
 end $$;
 
 -- Every open app asks this every two seconds: is the app stopped, and is this phone still connected. It says nothing else.
+-- That is also how the server knows whose app is open right now. It is written once in 8 seconds at most, and only for a phone that is connected.
 create or replace function public.yomit_status(p_token text default null) returns jsonb
-language plpgsql stable security definer set search_path = '' as $$
+language plpgsql volatile security definer set search_path = '' as $$
 declare v_stopped boolean := yomit.stopped(); v yomit.people := yomit.who(p_token);
 begin
+  if v.id is not null then update yomit.devices set here = now() where token_hash = yomit.mark(p_token) and status = 'ok' and (here is null or here < now() - interval '8 seconds'); end if;
   return jsonb_build_object('stopped', v_stopped, 'open', not v_stopped or coalesce(v.role = 'dev', false), 'in', v.id is not null);
 end $$;
-
+-- Whose app is open right now. Only the dev may ask, and gets a name, a rank and a kind of device.
+create or replace function public.yomit_online(p_token text) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+declare v yomit.people := yomit.who(p_token, 'dev');
+begin
+  if v.id is null then return yomit.no('dev'); end if;
+  return jsonb_build_object('ok', true, 'list', coalesce((select jsonb_agg(jsonb_build_object('name', p.name, 'role', p.role, 'label', d.label, 'mine', p.id = v.id) order by array_position(array['dev', 'manager', 'leader', 'worker'], p.role), p.name)
+    from yomit.devices d join yomit.people p on p.id = d.person_id where d.status = 'ok' and p.active and d.here > now() - interval '25 seconds'), '[]'));
+end $$;
 -- Stopping the app for everyone else, and bringing it back.
 create or replace function public.yomit_power(p_token text, p_stop boolean) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$

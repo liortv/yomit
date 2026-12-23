@@ -254,7 +254,7 @@ async function ranks({ ok, login, see, wage, devCode, boss, idM, D, S2 }) {
 
   /* the dev */
   r = await wage(dev); ok('the dev sees everything the manager sees', r.role === 'dev' && /6111/.test(str(r)) && /6555/.test(str(r)) && /6444/.test(str(r)) && r.tips.length > 0, r);
-  r = await rpc('state', { p_token: dev, p_week: D, p_app: 8 }); ok('and the versions', r.dev.server === 13 && r.dev.stopped === false && r.dev.phones.some((x) => x.app === 8) && r.people.length > 5, r.dev);
+  r = await rpc('state', { p_token: dev, p_week: D, p_app: 8 }); ok('and the versions', r.dev.server === 14 && r.dev.stopped === false && r.dev.phones.some((x) => x.app === 8) && r.people.length > 5, r.dev);
   r = await rpc('manager_set', { p_token: dev, p_person: idDev }); ok('the dev stays the dev', r.error === 'rank', r);
   await group(boss, { p_id: null, p_name: 'Two', p_leader: ID.Shir, p_members: [ID.Noa], p_wages: true });
   r = await rpc('manager_set', { p_token: dev, p_person: ID.Shir, p_code: 'shir1' }); ok('a weak code for a manager is refused', r.error === 'weak' && (await see(boss)).me.role === 'manager', r);
@@ -349,6 +349,18 @@ async function power({ ok, login, see, wage, pick, devCode, managerCode, boss, i
   if (window.db) { await rpc('power', { p_token: dev, p_stop: true }); await db.query('select yomit.app_on()'); ok('SQL: app_on brings it back too', !(await status(w2)).stopped, 0); }
 
   /* removing */
+  /* Version 14: whose app is open right now */
+  const online = (t) => rpc('online', { p_token: t }), names = async () => (await online(dev)).list.map((x) => x.role).sort().join();
+  for (const [who, t] of [['the manager', boss], ['a worker', w2], ['a stranger', newToken()], ['no token', null], ['quotes', "' or 1=1 --"]]) { r = await online(t); ok(`${who} CAN NOT see who is online`, r.error === 'dev' && !r.list, r); }
+  if (window.db) {
+    await db.query('update yomit.devices set here = null'); ok('online: nobody asked yet', (await online(dev)).list.length === 0, 0);
+    await status(newToken()); await status(null); ok('online: a stranger is not counted', (await names()) === '', await names());
+    await status(dev); await status(w2); r = await online(dev); ok('online: the dev and the worker', (await names()) === 'dev,worker' && r.list.find((x) => x.mine).role === 'dev', r);
+    ok('online: only names, ranks and devices', r.list.every((x) => Object.keys(x).sort().join() === 'label,mine,name,role'), r);
+    const at = str((await db.query('select here from yomit.devices where here is not null order by 1')).rows); await status(w2); ok('online: not written again at once', at === str((await db.query('select here from yomit.devices where here is not null order by 1')).rows), 0);
+    await db.query("update yomit.devices set here = now() - interval '26 seconds' where here is not null"); ok('online: whoever closed the app is gone from the list, and still connected', (await names()) === '' && (await see(w2)).status === 'ok', 0);
+    await status(w2); await rpc('power', { p_token: dev, p_stop: true }); await db.query('update yomit.devices set here = null'); await status(w2); await status(dev); ok('online: while the app is stopped only the dev counts', (await names()) === 'dev', await names()); await rpc('power', { p_token: dev, p_stop: false });
+  }
   r = await rpc('person_remove', { p_token: dev, p_person: idDev }); ok('the dev CAN NOT be removed, not even by the dev', r.error === 'rank', r);
   r = await rpc('person_remove', { p_token: boss, p_person: idM }); ok('the manager CAN NOT remove the manager', r.error === 'rank', r);
   r = await rpc('person_remove', { p_token: dev, p_person: idL }); ok('the dev removes a leader', r.ok && (await users(dev)).count.leader === 0 && (await login('Leo', L.code, newToken())).error === 'wrong', r);

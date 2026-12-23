@@ -211,6 +211,14 @@ select option { background: #0F302A; color: #fff; }
 input[type=time] { font-size: 21px; text-align: center; }
 .lock-box .tiles { text-align: start; } .lock-box .tile p { margin: 0; }
 
+/* ---------- the test mode ---------- */
+#strip { position: sticky; top: 0; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 10px; height: calc(var(--top) + 60px); padding: var(--top) 14px 0; background: repeating-linear-gradient(135deg, #FFD368 0 18px, #F6BE3C 18px 36px); color: #241A00; line-height: 1.2; }
+#strip button { flex: none; min-height: 44px; padding: 0 14px; border-radius: 22px; background: #241A00; color: #FFE39A; font-size: 16px; font-weight: 700; }
+.demo header { top: calc(var(--top) + 60px); padding-top: 8px; min-height: 66px; }
+.demo-card { border: 2px dashed var(--gold); } .demo-card .chips { margin-top: 10px; } .demo-card .gap { margin-top: 18px; }
+summary { margin-top: 12px; padding: 12px 0; font-weight: 700; color: var(--gold); cursor: pointer; }
+.news { margin-top: 8px; font-size: 16px; line-height: 1.35; } .news li { padding: 6px 0; color: var(--dim); overflow-wrap: anywhere; } .news li + li { border-top: 1px solid var(--line); } .news li:first-child { color: var(--text); font-weight: 700; }
+
 /* ---------- windows ---------- */
 dialog {
   position: fixed; inset: auto 0 var(--kb, 0px); width: 100%; max-width: 600px; max-height: calc(94dvh - var(--kb, 0px)); margin: 0 auto; padding: 20px 16px calc(18px + var(--bottom)); overflow-y: auto; overscroll-behavior: contain;

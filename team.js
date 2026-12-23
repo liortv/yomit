@@ -3,7 +3,7 @@
    What a person may do is decided by the server, not here. The key below only says which project to talk to, and is meant to be public. */
 const SERVER = { url: '', key: '' };
 const KEY_TEAM = 'yomit.team', KEY_NEWTOKEN = 'yomit.teamtoken', KEY_TEAMLAST = 'yomit.teamlast', KEY_TEAMLINK = 'yomit.teamlink', KEY_MODE = 'yomit.mode';
-const teamOn = () => !!(SERVER.url && SERVER.key);
+const teamOn = () => DEMO || !!(SERVER.url && SERVER.key);
 const T = { data: null, week: null, note: '', offline: '', turn: 0, busy: false, anyway: false };
 let teamShell = false, leaveShell = null;
 
@@ -17,6 +17,7 @@ const why = (e) => WHY[e] || WHY.again;
 
 /* ---------- talking to the server ---------- */
 async function call(fn, args) {
+  if (DEMO) return demoCall(fn, args); /* the pretend server in demo.js */
   try {
     const r = await fetch(`${SERVER.url}/rest/v1/rpc/yomit_${fn}`, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: { apikey: SERVER.key, 'Content-Type': 'application/json' }, body: JSON.stringify(args), signal: AbortSignal.timeout?.(12000) });
     const out = r.ok ? await r.json() : null;
@@ -73,7 +74,7 @@ function takeTeamLink(hash) {
   return true;
 }
 const teamLink = () => { try { const l = JSON.parse(read(KEY_TEAMLINK)); return l && typeof l.code === 'string' && typeof l.name === 'string' ? l : null; } catch { return null; } };
-const linkOf = (l) => (l?.code ? `#t=${l.code}&n=${encodeURIComponent(l.name)}` : '#t');
+const linkOf = (l) => (DEMO ? '#demo' : l?.code ? `#t=${l.code}&n=${encodeURIComponent(l.name)}` : '#t');
 const baseLink = () => location.origin + location.pathname;
 const niceCode = (c) => c.replace(/-/g, '').replace(c.replace(/-/g, '').length === 9 ? /(.{3})(?=.)/g : /(.{4})(?=.)/g, '$1-');
 
@@ -97,11 +98,11 @@ const openTeam = () => { go('sidur'); loadTeam(); };
 
 /* ---------- the screen ---------- */
 function sidurScreen() {
-  const foot = teamShell ? h('button', { class: 'btn plain', onclick: () => leaveShell() }, 'השעות שלי (שעות, שכר וטיפים)') : null;
-  const extra = teamShell ? h('button', { class: 'btn plain', onclick: () => openGuide() }, 'איך להתקין') : null;
+  const foot = teamShell && !DEMO ? h('button', { class: 'btn plain', onclick: () => leaveShell() }, 'השעות שלי (שעות, שכר וטיפים)') : null;
+  const extra = teamShell && !DEMO ? h('button', { class: 'btn plain', onclick: () => openGuide() }, 'איך להתקין') : null;
   const body = !teamToken() ? loginCard() : !T.data ? [h('section', { class: 'empty glass' }, h('h2', {}, T.offline || 'טוען את הסידור...'), T.offline ? h('button', { class: 'btn', onclick: () => loadTeam() }, 'לנסות שוב') : null)]
     : T.data.status === 'waiting' ? waitingCard() : weekCards();
-  return [...body, teamShell ? installBanner() : null, foot, extra];
+  return [DEMO ? demoPanel() : null, ...body, teamShell && !DEMO ? installBanner() : null, foot, extra];
 }
 function loginCard() {
   const l = teamLink(), note = T.note ? h('section', { class: 'card glass alert' }, h('p', {}, T.note)) : null;
@@ -225,8 +226,8 @@ function editShift(s, day = s?.day) {
 async function copyText(text, done) { try { await navigator.clipboard.writeText(text); toast(done); } catch { toast('ההעתקה לא הצליחה. אפשר לכתוב את זה ביד.'); } }
 /* The server keeps only a scrambled mark of the code, so this is the one time it can be seen. */
 function showCode(r) {
-  const boss = r.role === 'manager', code = niceCode(r.code), link = baseLink() + (boss ? '#t' : linkOf({ code: r.code, name: r.name }));
-  const text = boss ? `קוד המנהל של יומית: ${code}\n${link}` : `שלום ${r.name}, זה סידור העבודה ביומית.\n${link}\nהשם: ${r.name}\nהקוד: ${code}\nהקוד עובד רק בטלפון אחד. פתח את הקישור בטלפון שלך, ואל תעביר אותו הלאה.`;
+  const boss = r.role === 'manager', code = niceCode(r.code), link = baseLink() + (boss && !DEMO ? '#t' : linkOf({ code: r.code, name: r.name }));
+  const text = (DEMO ? 'זו רק בדיקה של יומית, הקוד לא אמיתי.\n' : '') + (boss ? `קוד המנהל של יומית: ${code}\n${link}` : `שלום ${r.name}, זה סידור העבודה ביומית.\n${link}\nהשם: ${r.name}\nהקוד: ${code}\nהקוד עובד רק בטלפון אחד. פתח את הקישור בטלפון שלך, ואל תעביר אותו הלאה.`);
   const win = sheet(boss ? 'קוד מנהל חדש' : `הקוד של ${r.name}`, h('div', {}, h('div', { class: 'check' }, h('p', { class: 'code', dir: 'ltr' }, code), h('p', {}, boss ? 'שמור אותו עכשיו. אי אפשר לראות אותו שוב, והקוד הישן כבר לא עובד.' : 'שלח אותו עכשיו. אי אפשר לראות אותו שוב, אבל תמיד אפשר להחליף לקוד חדש.')),
     navigator.share ? h('button', { class: 'btn primary', onclick: () => navigator.share({ text }).catch(() => {}) }, boss ? 'שליחה לעצמי' : 'שליחה לעובד (וואטסאפ)') : null,
     h('button', { class: 'btn', onclick: () => copyText(text, 'ההודעה הועתקה') }, 'העתקת ההודעה'), h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));

@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 5;
+const VERSION = 6;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -114,10 +114,11 @@ let state = blank(), fresh = false;
 let known = null; /* the text that this window last read or wrote */
 const parsed = (text) => { try { return clean(JSON.parse(text)); } catch { return null; } };
 const isEmpty = (d) => !d || (!d.shifts.length && !d.workers.length && !d.places.length);
-const read = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+const read = (key) => { if (DEMO) return FAKE.get(key) ?? null; try { return localStorage.getItem(key); } catch { return null; } };
 
 /* The second place. */
 async function copies(mode, work) {
+  if (DEMO) throw new Error('demo');
   const db = await new Promise((ok, no) => {
     const r = indexedDB.open('yomit', 1);
     r.onupgradeneeded = () => r.result.createObjectStore('copies');
@@ -177,6 +178,7 @@ function merge(base, mine, theirs) {
   return out;
 }
 function save(replace) {
+  if (DEMO) return false;
   try {
     const now = localStorage.getItem(KEY);
     if (!replace && now !== null && now !== known) { const theirs = parsed(now); if (theirs) state = merge(parsed(known), state, theirs); }
@@ -186,7 +188,7 @@ function save(replace) {
     return true;
   } catch { toast('לא הצלחתי לשמור בטלפון. עשה גיבוי לקובץ עכשיו.'); return false; }
 }
-const write = (key, value) => { try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); return true; } catch { return false; } };
+const write = (key, value) => { if (DEMO) { if (value === null) FAKE.delete(key); else FAKE.set(key, value); return true; } try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); return true; } catch { return false; } };
 
 const worker = (id) => state.workers.find((w) => w.id === id);
 const place = (id) => state.places.find((p) => p.id === id);
@@ -239,7 +241,7 @@ function syncNow() {
 }
 window.addEventListener('popstate', (e) => {
   /* The link with the code was opened while the app is already open: start again, so the code is used. */
-  if (/^#(k=|t)/.test(location.hash)) { location.reload(); return; }
+  if (/^#(k=|t)/.test(location.hash) || (location.hash === '#demo') !== DEMO) { location.reload(); return; }
   const to = Number(e.state?.y) || 0;
   if (moving) { clearTimeout(moving); moving = 0; depth = to; sync(); return; }
   const steps = Math.min(depth - to, layers.length);
@@ -382,7 +384,7 @@ function guideSteps(kind) {
     step(3, 'לחץ "התקנה"', 'האייקון של יומית יופיע במסך הבית.', drawing(h('div', { class: 'page app' }, h('img', { src: 'icon-192.png', alt: '', width: '46', height: '46' }), 'יומית', h('span', { class: 'press-here word' }, 'התקנה'))))];
 }
 /* Shown on the first visit, and from the settings. The promise ends when the window is closed. */
-function openGuide(kind = phone) {
+function openGuide(kind = phone, preview = false) {
   const box = h('div', {});
   const win = sheet('יומית במסך הבית', box), forTeam = teamShell || tab === 'sidur', link = forTeam ? teamLink() : null;
   const seen = () => { write(KEY_GUIDE, '1'); write(KEY_LATER, String(Date.now())); };
@@ -392,10 +394,10 @@ function openGuide(kind = phone) {
   guideDraw = () => {
     const own = state.shifts.some((s) => !/^s\d+$/.test(s.id)), last = h('button', { class: 'btn', onclick: () => { seen(); win.close(); } }, 'אחר כך');
     const top = h('div', { class: 'guide-top' }, h('img', { src: 'icon-192.png', alt: '', width: '72', height: '72' }), h('p', {}, 'ככה יומית נפתחת בלחיצה אחת, כמו כל אפליקציה בטלפון.'));
-    const parts = standalone() ? [h('p', { class: 'fine' }, 'יומית כבר מותקנת בטלפון הזה.')]
-      : installEvent ? [h('button', { class: 'btn primary big', onclick: async () => { seen(); if (await install()) win.close(); else guideDraw?.(); } }, 'התקן')]
+    const parts = standalone() && !preview ? [h('p', { class: 'fine' }, 'יומית כבר מותקנת בטלפון הזה.')]
+      : installEvent && !preview ? [h('button', { class: 'btn primary big', onclick: async () => { seen(); if (await install()) win.close(); else guideDraw?.(); } }, 'התקן')]
       : kind === 'other' ? [h('p', { class: 'fine' }, 'פתח את הקישור בטלפון, ושם יופיע ההסבר המתאים.')]
-      : [wrongBrowser && kind === phone ? h('div', { class: 'check' }, h('b', {}, kind === 'iphone' ? 'קודם פותחים בספארי' : 'קודם פותחים בכרום'), h('p', {}, kind === 'iphone' ? 'העתק את הקישור, פתח את ספארי והדבק אותו למעלה.' : 'העתק את הקישור, פתח את כרום והדבק אותו למעלה.'), h('button', { class: 'btn primary', onclick: copyLink }, 'העתקת הקישור')) : null,
+      : [wrongBrowser && kind === phone && !preview ? h('div', { class: 'check' }, h('b', {}, kind === 'iphone' ? 'קודם פותחים בספארי' : 'קודם פותחים בכרום'), h('p', {}, kind === 'iphone' ? 'העתק את הקישור, פתח את ספארי והדבק אותו למעלה.' : 'העתק את הקישור, פתח את כרום והדבק אותו למעלה.'), h('button', { class: 'btn primary', onclick: copyLink }, 'העתקת הקישור')) : null,
         h('ol', { class: 'guide' }, ...guideSteps(kind)),
         /* The iPhone gives the installed app a storage of its own, so it has to be opened with the code once more. */
         kind === 'iphone' && forTeam ? h('div', { class: 'check' }, h('b', {}, 'אחרי ההתקנה'), h('p', {}, 'פתח את יומית מהאייקון, לחץ "סידור עבודה", והקלד שם את השם והקוד שקיבלת.'), link?.code ? h('p', {}, `השם: ${link.name}`) : null, link?.code ? h('p', { class: 'code', dir: 'ltr' }, niceCode(link.code)) : null)
@@ -500,6 +502,7 @@ function moreScreen() {
       installEvent && !standalone() ? h('button', { class: 'btn primary', onclick: install }, 'התקנת האפליקציה') : null,
       h('button', { class: 'btn', onclick: () => openGuide() }, 'איך להתקין')),
     h('section', { class: 'card glass' }, h('h2', {}, 'המשמרות מדצמבר'), h('p', {}, 'אם חסרות משמרות מההתחלה, אפשר להחזיר אותן עם הקוד שבסוף הקישור.'), h('button', { class: 'btn', onclick: openCode }, 'להחזיר עם קוד')),
+    h('section', { class: 'card glass' }, h('h2', {}, 'מצב בדיקה'), h('p', {}, 'לנסות את סידור העבודה עם מנהל ועובדים מזויפים. השעות שלך לא משתנות, ושום דבר לא נשלח.'), h('button', { class: 'btn', onclick: () => { location.hash = 'demo'; } }, 'כניסה למצב בדיקה')),
     h('p', { class: 'version' }, `יומית, גרסה ${VERSION}. המידע נשמר רק בטלפון.`)];
 }
 
@@ -936,6 +939,7 @@ document.addEventListener('visibilitychange', () => {
 
 let ready = false;
 async function start() {
+  if (DEMO) { startDemo(); return; }
   /* The code leaves the address at once, so it isn't seen or copied by mistake. */
   linkCode = location.hash.match(/^#k=([\w-]{12,20})$/)?.[1];
   const codeKept = linkCode ? write(KEY_CODE, linkCode) : true;

@@ -115,7 +115,7 @@ function sidurScreen() {
   const extra = teamShell && !DEMO ? h('button', { class: 'btn plain', onclick: () => openGuide() }, 'איך להתקין') : null;
   const body = !teamToken() ? loginCard() : !T.data ? [h('section', { class: 'empty glass' }, h('h2', {}, T.offline || 'טוען את הסידור...'), T.offline ? h('button', { class: 'btn', onclick: () => loadTeam() }, 'לנסות שוב') : null)]
     : T.data.status === 'waiting' ? waitingCard() : weekCards();
-  return [DEMO ? demoPanel() : null, ...body, teamShell && !DEMO ? installBanner() : null, foot, extra, teamToken() ? h('button', { class: 'btn', onclick: leaveTeam }, 'יציאה מסידור העבודה') : null];
+  return [DEMO ? demoPanel() : null, ...body, teamShell && !DEMO ? installBanner() : null, foot, extra, teamToken() ? h('button', { class: 'btn', onclick: () => go('more') }, 'הגדרות') : null, teamToken() ? h('button', { class: 'btn', onclick: leaveTeam }, 'יציאה מסידור העבודה') : null];
 }
 function loginCard() {
   const l = teamLink(), note = T.note ? h('section', { class: 'card glass alert' }, h('p', {}, T.note)) : null;
@@ -154,17 +154,32 @@ async function enterTeam(name, code) {
   }
   return why('again');
 }
-/* Leaving the schedule, to enter with another code. The server switches this phone off, and the hours on the phone are not touched. */
+/* Leaving the account, to enter with another code. The server switches this phone off. Nothing else is touched: the hours on the phone,
+   the copies of them, and the list of what was already sent (KEY_SENT) all stay, so shifts that wait for the server keep waiting. */
 async function leaveTeam() {
-  const token = teamToken(), role = T.data?.me?.role;
-  if (!token || !await ask('לצאת מסידור העבודה?', `כדי להיכנס שוב תצטרך להקליד קוד${isTop(role) ? ', אז ודא שהקוד שמור אצלך' : ''}. המשמרות שלך בסידור נשארות, והשעות שרשומות בטלפון לא נמחקות.`, 'כן, לצאת', true)) return;
+  const token = teamToken(), role = myRole();
+  if (!token || !await ask('בטוח שאתה רוצה להתנתק?', `שום דבר לא נמחק: לא בשרת ולא בטלפון, גם לא משמרות שעוד לא הועברו לשרת. כדי להיכנס שוב תצטרך להקליד קוד${isTop(role) ? ', אז ודא שהקוד שמור אצלך' : ''}.`, 'כן, להתנתק', true)) return;
   const r = await call('logout', { p_token: token });
-  if (r.error && !await ask('השרת לא ענה', isTop(role) ? 'אפשר לצאת בטלפון הזה בכל זאת.' : 'אם תצא עכשיו, בכניסה הבאה המנהל יצטרך לאשר את הטלפון. עדיף לנסות שוב כשיש אינטרנט.', 'לצאת בכל זאת', true)) return;
+  if (r.error && !await ask('השרת לא ענה', isTop(role) ? 'אפשר להתנתק בטלפון הזה בכל זאת.' : 'אם תתנתק עכשיו, בכניסה הבאה המנהל יצטרך לאשר את הטלפון. עדיף לנסות שוב כשיש אינטרנט.', 'להתנתק בכל זאת', true)) return;
   if (token !== teamToken()) return;
   for (const k of [KEY_TEAM, KEY_TEAMLAST, KEY_TEAMLINK, KEY_NEWTOKEN]) write(k, null);
   T.turn++; T.data = null; T.week = null; T.note = ''; T.offline = '';
-  draw(); window.scrollTo(0, 0); toast('יצאת מהסידור');
+  /* From the settings to the entrance of the schedule. In the full app the step before it is the main screen. */
+  if (tab === 'more' && teamShell) { const l = layers.findLast((x) => x.screen); tab = 'sidur'; dropLayer(l); draw(); }
+  else if (tab === 'more') { for (const l of layers.filter((x) => x.screen)) layers.splice(layers.indexOf(l), 1); tab = 'home'; go('sidur'); }
+  else draw();
+  window.scrollTo(0, 0); toast('התנתקת מהחשבון');
 }
+const whoAmI = () => { if (T.data?.me) return T.data.me; try { return JSON.parse(read(KEY_TEAMLAST)).data.me; } catch { return null; } };
+const myRole = () => whoAmI()?.role;
+/* The last thing in the settings, for every rank. */
+function accountCard() {
+  const me = whoAmI();
+  return teamOn() && teamToken() ? h('section', { class: 'card glass' }, h('h2', {}, 'החשבון בסידור העבודה'), me ? h('p', {}, `מחובר: ${me.name}${me.name === RANK[me.role] ? '' : `, ${RANK[me.role]}`}`) : null, h('button', { class: 'btn danger', onclick: leaveTeam }, 'התנתקות מהחשבון')) : null;
+}
+/* The settings of whoever came only for the schedule. The hours on the phone are behind the password, so nothing about them is here. */
+const teamMoreScreen = () => [h('section', { class: 'card glass' }, h('h2', {}, 'התקנה במסך הבית'), h('p', {}, 'כדי שיומית תיפתח בלחיצה אחת.'), h('button', { class: 'btn', onclick: () => openGuide() }, 'איך להתקין')),
+  h('p', { class: 'version' }, `יומית, גרסה ${VERSION}.`), accountCard()];
 const waitingCard = () => [h('section', { class: 'empty glass' }, h('h2', {}, 'מחכים לאישור של המנהל'), h('p', {}, `שלום ${T.data.name}. הקוד הזה כבר נכנס מטלפון אחר, אז המנהל צריך לאשר את הטלפון הזה.`), h('p', {}, 'המסך יתעדכן לבד אחרי האישור.'), h('button', { class: 'btn', onclick: () => loadTeam() }, 'לבדוק עכשיו'))];
 
 const addDays = (iso, n) => { const d = dateOf(iso); d.setDate(d.getDate() + n); return isoOf(d); };
@@ -329,7 +344,7 @@ function editGroup(g, done) {
 
 /* ---------- only the dev ---------- */
 const NEED_SERVER = 9; /* the version of setup.sql that this app needs */
-const HISTORY = ['11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
+const HISTORY = ['12: התנתקות מהחשבון בהגדרות', '11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
 function openDev() {
   const box = h('div', {}), when = (t) => (t ? `${dayName(t.slice(0, 10))}, ${t.slice(11, 16)}` : 'עוד לא');
   let live = 'בודק...';

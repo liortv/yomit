@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 11;
+const VERSION = 12;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -302,7 +302,7 @@ const inMonth = () => state.shifts.filter((s) => s.date.startsWith(month));
 function draw(still) {
   const main = $('main');
   main.className = still ? 'still' : '';
-  main.replaceChildren(...{ home: homeScreen, days: daysScreen, sum: sumScreen, team: teamScreen, places: placesScreen, more: moreScreen, sidur: sidurScreen }[tab]().filter(Boolean));
+  main.replaceChildren(...{ home: homeScreen, days: daysScreen, sum: sumScreen, team: teamScreen, places: placesScreen, more: teamShell ? teamMoreScreen : moreScreen, sidur: sidurScreen }[tab]().filter(Boolean));
   drawHead();
 }
 /* The main screen has nothing to go back to, so there the picture is shown instead of the arrow. */
@@ -519,7 +519,7 @@ function moreScreen() {
       installEvent && !standalone() ? h('button', { class: 'btn primary', onclick: install }, 'התקנת האפליקציה') : null,
       h('button', { class: 'btn', onclick: () => openGuide() }, 'איך להתקין')),
     h('section', { class: 'card glass' }, h('h2', {}, 'המשמרות מדצמבר'), h('p', {}, 'אם חסרות משמרות מההתחלה, אפשר להחזיר אותן עם הקוד שבסוף הקישור.'), h('button', { class: 'btn', onclick: openCode }, 'להחזיר עם קוד')),
-    h('p', { class: 'version' }, `יומית, גרסה ${VERSION}. ${teamOn() ? 'שעות ושכר עוברים לשרת רק אחרי אישור.' : 'המידע נשמר רק בטלפון.'}`)];
+    h('p', { class: 'version' }, `יומית, גרסה ${VERSION}. ${teamOn() ? 'שעות ושכר עוברים לשרת רק אחרי אישור.' : 'המידע נשמר רק בטלפון.'}`), accountCard()];
 }
 
 /* ---------- editing a shift ---------- */

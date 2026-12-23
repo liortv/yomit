@@ -1,0 +1,543 @@
+'use strict';
+/* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
+const VERSION = 1;
+const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
+const RATE = 45;
+const MONTHS = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני', 'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר'];
+const DAYS = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
+const NUMBERS = ['אפס', 'אחת', 'שתיים', 'שלוש', 'ארבע', 'חמש', 'שש', 'שבע', 'שמונה', 'תשע', 'עשר', 'אחת עשרה', 'שתים עשרה'];
+const ICONS = {
+  days: 'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM3 10h18M8 3v4M16 3v4',
+  sum: 'M4 20V10M10 20V4M16 20v-7M22 20H2',
+  team: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21c0-4 3-6 7-6s7 2 7 6M17 4a4 4 0 0 1 0 7M18 15c3 .6 4 3 4 6',
+  more: 'M4 7h9M19 7h1M4 17h1M11 17h9M16 4v6M8 14v6',
+  pin: 'M12 21s7-6 7-12a7 7 0 0 0-14 0c0 6 7 12 7 12zM12 11.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z',
+  plus: 'M12 5v14M5 12h14', trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
+  right: 'M9 5l7 7-7 7', left: 'M15 5l-7 7 7 7', edit: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3', bell: 'M12 4l9 16H3zM12 10v4M12 17v.01',
+};
+
+/* ---------- small helpers ---------- */
+const $ = (id) => document.getElementById(id);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k in el && typeof v !== 'string') el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  el.append(...kids.flat().filter((x) => x !== null && x !== undefined && x !== false));
+  return el;
+}
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg'), p = document.createElementNS(ns, 'path');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); p.setAttribute('d', ICONS[name]); s.append(p);
+  return s;
+}
+const pad = (n) => String(n).padStart(2, '0');
+const isoOf = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const today = () => isoOf(new Date());
+const dateOf = (iso) => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); };
+const goodDate = (s) => typeof s === 'string' && /^20\d\d-\d\d-\d\d$/.test(s) && isoOf(dateOf(s)) === s;
+const dayName = (iso) => { const d = dateOf(iso); return `יום ${DAYS[d.getDay()]}, ${d.getDate()} ב${MONTHS[d.getMonth()]}`.replace('יום שבת', 'שבת'); };
+const monthName = (m) => `${MONTHS[+m.slice(5) - 1]} ${m.slice(0, 4)}`;
+const moveMonth = (m, by) => isoOf(new Date(+m.slice(0, 4), +m.slice(5) - 1 + by, 1)).slice(0, 7);
+
+/* Money is counted in whole agorot, so sums never drift. */
+const pay = (min, rate) => Math.round(min * Math.round(rate * 100) / 60);
+const money = (agorot) => `\u2066₪${(agorot / 100).toLocaleString('en-US', { minimumFractionDigits: agorot % 100 ? 2 : 0, maximumFractionDigits: 2 })}\u2069`;
+const clock = (min) => `\u2066${Math.floor(min / 60)}:${pad(min % 60)}\u2069`;
+function hoursInWords(min) {
+  const hr = Math.floor(min / 60), m = min % 60;
+  const part = { 0: '', 15: ' ורבע', 30: ' וחצי' }[m];
+  if (!hr) return m === 30 ? 'חצי שעה' : m === 15 ? 'רבע שעה' : `${m} דקות`;
+  if (part === undefined) return `${hr === 1 ? 'שעה' : hr === 2 ? 'שעתיים' : `${NUMBERS[hr] || hr} שעות`} ו-${m} דקות`;
+  if (hr === 1) return m ? `שעה${part}` : 'שעה אחת';
+  if (hr === 2) return `שעתיים${part}`;
+  return `${NUMBERS[hr] || hr}${part} שעות`;
+}
+/* A number that was typed: "45", "45.5", "45,5". An empty field is null and nonsense is NaN. */
+function typed(text) {
+  const t = String(text).trim().replace(',', '.');
+  if (!t) return null;
+  return /^\d{1,6}(\.\d{1,2})?$/.test(t) ? Number(t) : NaN;
+}
+
+let toastTimer;
+function toast(text) {
+  const el = $('toast');
+  /* An open window covers the whole page, so the message has to sit inside it. */
+  ([...document.querySelectorAll('dialog[open]:not(.closing)')].pop() || document.body).append(el);
+  el.textContent = text; void el.offsetWidth; el.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 3400);
+}
+
+/* ---------- what is kept ---------- */
+/* Rebuilds everything field by field, so a damaged or foreign file can't break the app. */
+function clean(raw) {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.shifts) || !Array.isArray(raw.workers) || !Array.isArray(raw.places)) return null;
+  const text = (v, max = 60) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+  const id = (v) => (typeof v === 'string' && /^[\w-]{1,40}$/.test(v) ? v : uid());
+  const num = (v, max, or) => (typeof v === 'number' && v >= 0 && v <= max ? v : or);
+  const checks = (list) => (Array.isArray(list) ? list : []).filter((c) => c && text(c.text)).map((c) => ({ id: id(c.id), kind: text(c.kind, 10), row: typeof c.row === 'string' ? c.row : null, text: text(c.text, 300) }));
+  const obj = (list) => list.filter((x) => x && typeof x === 'object');
+  const places = obj(raw.places).map((p) => ({ id: id(p.id), name: text(p.name) || 'בלי שם', note: text(p.note, 120), gone: p.gone === true, checks: checks(p.checks) }));
+  const workers = obj(raw.workers).map((w) => ({ id: id(w.id), name: text(w.name) || 'בלי שם', rate: num(w.rate, 9999, RATE), gone: w.gone === true }));
+  const has = (list, v) => (list.some((x) => x.id === v) ? v : null);
+  const shifts = obj(raw.shifts).filter((s) => goodDate(s.date)).map((s) => ({
+    id: id(s.id), date: s.date, placeId: has(places, s.placeId), tip: num(s.tip, 999999, null), checks: checks(s.checks),
+    rows: obj(Array.isArray(s.rows) ? s.rows : []).map((r) => ({ id: id(r.id), workerId: has(workers, r.workerId), min: Math.round(num(r.min, 1440, 0)), rate: num(r.rate, 9999, RATE) })),
+  }));
+  return { v: 1, places, workers, shifts };
+}
+const blank = () => ({ v: 1, places: [], workers: [], shifts: [] });
+let state = blank(), fresh = false;
+function load() {
+  let raw = null;
+  try { raw = localStorage.getItem(KEY); } catch { /* storage is blocked; save() will say so */ }
+  if (raw === null) { fresh = true; return; }
+  let data = null;
+  try { data = clean(JSON.parse(raw)); } catch { /* handled below */ }
+  if (data) state = data;
+  else { try { localStorage.setItem(KEY_BROKEN, raw); } catch { /* nothing more to do */ } setTimeout(() => toast('המידע השמור היה פגום. אפשר לשחזר מקובץ גיבוי.'), 500); }
+}
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(state)); fresh = false; return true; }
+  catch { toast('לא הצלחתי לשמור בטלפון. עשה גיבוי לקובץ עכשיו.'); return false; }
+}
+const read = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+
+const worker = (id) => state.workers.find((w) => w.id === id);
+const place = (id) => state.places.find((p) => p.id === id);
+const workerName = (id) => worker(id)?.name || 'בלי שם';
+const placeName = (id) => place(id)?.name || 'בלי מקום';
+
+function sums(shifts) {
+  const out = { wages: 0, tips: 0, min: 0, workers: new Map(), places: new Map() };
+  for (const s of shifts) {
+    const tip = Math.round((s.tip || 0) * 100);
+    let here = tip;
+    out.tips += tip;
+    for (const r of s.rows) {
+      const p = pay(r.min, r.rate), w = out.workers.get(r.workerId) || { min: 0, pay: 0 };
+      w.min += r.min; w.pay += p; out.workers.set(r.workerId, w);
+      out.wages += p; out.min += r.min; here += p;
+    }
+    out.places.set(s.placeId, (out.places.get(s.placeId) || 0) + here);
+  }
+  out.all = out.wages + out.tips;
+  return out;
+}
+/* Everything that is marked "לבדוק". A row without a name is always on the list. */
+function shiftChecks(s) {
+  return [...s.checks.map((c) => ({ ...c, shift: s })),
+    ...s.rows.filter((r) => !r.workerId).map((r) => ({ id: `name-${r.id}`, kind: 'name', row: r.id, shift: s, text: `חסר שם של עובד: ${clock(r.min)} שעות, ${money(pay(r.min, r.rate))}. מי עבד?` }))];
+}
+const allChecks = () => [...state.places.filter((p) => !p.gone).flatMap((p) => p.checks.map((c) => ({ ...c, place: p }))),
+  ...[...state.shifts].sort((a, b) => a.date.localeCompare(b.date)).flatMap(shiftChecks)];
+function approve(check) {
+  const owner = check.shift || check.place;
+  owner.checks = owner.checks.filter((c) => c.id !== check.id);
+}
+
+/* ---------- windows ---------- */
+function sheet(title, body, canClose) {
+  const head = h('h1', { tabindex: '-1', autofocus: true }, title);
+  const el = h('dialog', {}, head, body);
+  const close = () => {
+    if (el.classList.contains('closing')) return;
+    document.body.append($('toast'));
+    el.classList.add('closing');
+    setTimeout(() => { el.close(); el.remove(); }, 190);
+  };
+  const tryClose = async () => { if (!canClose || await canClose()) close(); };
+  el.addEventListener('cancel', (e) => { if (e.target === el) { e.preventDefault(); tryClose(); } });
+  el.addEventListener('close', () => { if (el.contains($('toast'))) document.body.append($('toast')); el.remove(); });
+  el.addEventListener('click', (e) => { if (e.target === el && e.clientY < el.getBoundingClientRect().top) tryClose(); });
+  document.body.append(el); el.showModal(); head.focus();
+  return { el, close, tryClose };
+}
+function ask(title, text, yes, danger) {
+  return new Promise((done) => {
+    const win = sheet(title, h('div', {}, h('p', {}, text),
+      h('button', { class: `btn ${danger ? 'danger' : 'primary'}`, onclick: () => { done(true); win.close(); } }, yes),
+      h('button', { class: 'btn plain', onclick: () => { done(false); win.close(); } }, 'ביטול')), () => { done(false); return true; });
+  });
+}
+
+/* ---------- screens ---------- */
+const TABS = [['days', 'ימים'], ['sum', 'חודש'], ['team', 'עובדים'], ['more', 'עוד']];
+let tab = 'days', month = today().slice(0, 7), installEvent = null;
+const inMonth = () => state.shifts.filter((s) => s.date.startsWith(month));
+
+function draw(still) {
+  const main = $('main');
+  main.className = still ? 'still' : '';
+  main.replaceChildren(...{ days: daysScreen, sum: sumScreen, team: teamScreen, more: moreScreen }[tab]().filter(Boolean));
+  $('title').textContent = { days: 'יומית', sum: 'סיכום חודשי', team: 'עובדים ומקומות', more: 'גיבוי והגדרות' }[tab];
+  const at = TABS.findIndex(([id]) => id === tab);
+  $('nav').style.setProperty('--at', at);
+  [...$('nav').children].forEach((b, i) => (i === at ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
+}
+function go(to) { tab = to; draw(); window.scrollTo(0, 0); }
+
+const monthBar = () => h('div', { class: 'month glass' },
+  h('button', { 'aria-label': 'החודש הקודם', onclick: () => { month = moveMonth(month, -1); draw(); } }, icon('right')),
+  h('strong', { 'aria-live': 'polite' }, monthName(month)),
+  h('button', { 'aria-label': 'החודש הבא', onclick: () => { month = moveMonth(month, 1); draw(); } }, icon('left')));
+const hero = (t) => h('section', { class: 'hero glass' }, h('span', {}, 'סך הכל בחודש'), h('strong', {}, money(t.all)),
+  h('div', { class: 'split' },
+    h('div', {}, h('span', {}, 'שעות'), h('b', {}, clock(t.min))),
+    h('div', {}, h('span', {}, 'עבודה'), h('b', {}, money(t.wages))),
+    h('div', {}, h('span', {}, 'טיפים'), h('b', {}, money(t.tips)))));
+const line = (name, middle, amount, cls = '') => h('div', { class: `line ${cls}` }, h('span', {}, name), h('small', {}, middle), h('b', {}, amount));
+
+function checksBanner() {
+  const n = allChecks().length;
+  return n ? h('button', { class: 'card glass alert', onclick: openChecks }, icon('bell'), h('span', {}, h('b', {}, n === 1 ? 'דבר אחד לבדוק' : `${n} דברים לבדוק`), h('small', {}, 'לחץ כדי לראות ולתקן')), icon('left')) : null;
+}
+function backupBanner() {
+  if (!state.shifts.length) return null;
+  const last = Number(read(KEY_BACKUP)) || 0;
+  if (!last) { try { localStorage.setItem(KEY_BACKUP, Date.now() - 7 * 864e5); } catch { /* fine */ } return null; }
+  return Date.now() - last > 14 * 864e5 ? h('button', { class: 'card glass', onclick: () => go('more') }, icon('more'), h('span', {}, h('b', {}, 'כדאי לעשות גיבוי'), h('small', {}, 'כדי שלא יאבד כלום'))) : null;
+}
+function dayCard(date, shifts) {
+  const t = sums(shifts);
+  const workers = shifts.length > 1 ? [...t.workers].map(([id, w]) => line(workerName(id), clock(w.min), money(w.pay))) : null;
+  return h('section', { class: 'card glass' },
+    h('div', { class: 'top' }, h('h2', {}, dayName(date)), h('strong', {}, money(t.all))),
+    shifts.map((s) => h('button', { class: 'shift', onclick: () => openShift(s) },
+      h('div', { class: 'shift-place' }, icon('pin'), placeName(s.placeId), shiftChecks(s).length ? h('span', { class: 'tag' }, 'לבדוק') : null, h('small', {}, 'עריכה')),
+      s.rows.map((r) => line(workerName(r.workerId), `${clock(r.min)} שעות`, money(pay(r.min, r.rate)))),
+      line('טיפ', '', s.tip === null ? 'לא נרשם' : money(Math.round(s.tip * 100))))),
+    workers ? h('div', { class: 'shift' }, h('b', {}, 'סיכום היום לכל עובד'), workers) : null,
+    h('p', { class: 'sums' }, `עבודה ${money(t.wages)} + טיפים ${money(t.tips)} = ${money(t.all)}`));
+}
+function daysScreen() {
+  const list = inMonth(), byDate = new Map();
+  for (const s of [...list].sort((a, b) => b.date.localeCompare(a.date))) byDate.set(s.date, [...(byDate.get(s.date) || []), s]);
+  return [monthBar(), checksBanner(), backupBanner(), list.length ? hero(sums(list)) : null,
+    ...[...byDate].map(([d, s]) => dayCard(d, s)),
+    list.length ? null : h('section', { class: 'empty glass' }, h('h2', {}, 'אין משמרות בחודש הזה'), h('p', {}, 'לחץ על "משמרת חדשה" כדי להוסיף.')),
+    h('button', { class: 'add', onclick: () => openShift(null) }, icon('plus'), 'משמרת חדשה')];
+}
+function sumScreen() {
+  const list = inMonth(), t = sums(list);
+  if (!list.length) return [monthBar(), h('section', { class: 'empty glass' }, h('h2', {}, 'אין משמרות בחודש הזה'), h('p', {}, 'אפשר לעבור לחודש אחר עם החצים.'))];
+  const days = new Set(list.map((s) => s.date)).size;
+  return [monthBar(), hero(t),
+    h('section', { class: 'card glass' }, h('h2', {}, 'לפי עובד'),
+      [...t.workers].sort((a, b) => b[1].pay - a[1].pay).map(([id, w]) => line(workerName(id), `${clock(w.min)} שעות`, money(w.pay))),
+      line('סך טיפים', '', money(t.tips)), line('סך הכל', '', money(t.all), 'total')),
+    h('section', { class: 'card glass' }, h('h2', {}, 'לפי מקום'), h('p', {}, `עבודה וטיפים, ${days === 1 ? 'יום עבודה אחד' : `${days} ימי עבודה`}`),
+      [...t.places].sort((a, b) => b[1] - a[1]).map(([id, sum]) => line(placeName(id), '', money(sum)))),
+    checksBanner()];
+}
+function teamScreen() {
+  const item = (title, sub, open, tag) => h('button', { class: 'item', onclick: open }, h('span', {}, title, ' ', tag ? h('i', { class: 'tag' }, 'לבדוק') : null, h('small', {}, sub)), icon('edit'));
+  const workers = state.workers.filter((w) => !w.gone), places = state.places.filter((p) => !p.gone);
+  return [
+    h('section', { class: 'card glass' }, h('h2', {}, 'עובדים'), workers.length ? null : h('p', {}, 'עוד אין עובדים.'),
+      workers.map((w) => item(w.name, `${money(Math.round(w.rate * 100))} לשעה`, () => openWorker(w))),
+      h('button', { class: 'btn primary', onclick: () => openWorker(null) }, 'עובד חדש')),
+    h('section', { class: 'card glass' }, h('h2', {}, 'מקומות עבודה'), places.length ? null : h('p', {}, 'עוד אין מקומות.'),
+      places.map((p) => item(p.name, p.note, () => openPlace(p), p.checks.length)),
+      h('button', { class: 'btn primary', onclick: () => openPlace(null) }, 'מקום חדש'))];
+}
+function moreScreen() {
+  const last = Number(read('yomit.backup.real')) || 0;
+  const restore = h('input', { type: 'file', accept: '.json,.txt,application/json,text/plain', 'aria-label': 'שחזור מקובץ', onchange: (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) restoreFile(f); } });
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  return [
+    h('section', { class: 'card glass' }, h('h2', {}, 'גיבוי'),
+      h('p', {}, last ? `גיבוי אחרון: ${dayName(isoOf(new Date(last)))}` : 'עוד לא נעשה גיבוי. הכול שמור רק בטלפון הזה.'),
+      h('button', { class: 'btn primary', onclick: downloadBackup }, 'שמירת גיבוי לקובץ'),
+      canShareFile() ? h('button', { class: 'btn', onclick: shareBackup }, 'שליחת הגיבוי (וואטסאפ, מייל)') : null,
+      h('div', { class: 'btn file' }, 'שחזור מקובץ', restore),
+      read(KEY_OLD) ? h('button', { class: 'btn plain', onclick: undoRestore }, 'חזרה למה שהיה לפני השחזור') : null),
+    standalone ? null : h('section', { class: 'card glass' }, h('h2', {}, 'התקנה במסך הבית'),
+      installEvent ? h('button', { class: 'btn primary', onclick: async () => { const e = installEvent; installEvent = null; await e.prompt(); draw(true); } }, 'התקן אפליקציה')
+        : h('ol', { class: 'steps' }, ...(apple ? ['פתח את הקישור בספארי', 'לחץ על כפתור השיתוף', 'בחר "הוסף למסך הבית"'] : ['פתח את הקישור בכרום', 'לחץ על שלוש הנקודות למעלה', 'בחר "הוספה למסך הבית" או "התקנת האפליקציה"']).map((t) => h('li', {}, t)))),
+    state.shifts.length ? null : h('section', { class: 'card glass' }, h('h2', {}, 'קוד פתיחה'), h('p', {}, 'טוען את הנתונים שהוכנו מראש.'), h('button', { class: 'btn', onclick: openCode }, 'הקלדת קוד')),
+    h('p', { class: 'version' }, `יומית, גרסה ${VERSION}. המידע נשמר רק בטלפון.`)];
+}
+
+/* ---------- editing a shift ---------- */
+function openShift(shift) {
+  const isNew = !shift;
+  const lastShift = [...state.shifts].sort((a, b) => b.date.localeCompare(a.date))[0];
+  const livePlaces = () => state.places.filter((p) => !p.gone);
+  const draft = shift ? structuredClone(shift) : {
+    id: uid(), date: today().startsWith(month) ? today() : `${month}-01`, tip: null, rows: [], checks: [],
+    placeId: place(lastShift?.placeId)?.gone === false ? lastShift.placeId : livePlaces()[0]?.id || null,
+  };
+  const before = JSON.stringify(draft);
+  const box = h('div', {}), places = h('div', { class: 'chips' }), rows = h('div', {}), adders = h('div', { class: 'chips' }), checks = h('div', {});
+  const total = h('strong', {}), split = h('span', {}), error = h('p', { class: 'error', role: 'alert' });
+  const date = h('input', { type: 'date', id: 'f-date', min: '2020-01-01', max: '2099-12-31', onchange: () => { draft.date = date.value; } });
+  date.value = draft.date;
+  const tip = h('input', { type: 'text', inputmode: 'decimal', id: 'f-tip', placeholder: 'כמה טיפ היה?', autocomplete: 'off', oninput: () => { draft.tip = typed(tip.value); count(); } });
+  tip.value = draft.tip === null ? '' : draft.tip;
+
+  function count() {
+    error.textContent = '';
+    const t = sums([{ ...draft, tip: draft.tip || 0, rows: draft.rows.map((r) => ({ ...r, rate: r.rate || 0 })) }]);
+    total.textContent = money(t.all); split.textContent = `עבודה ${money(t.wages)}, טיפ ${money(t.tips)}`;
+  }
+  function drawPlaces() {
+    const list = state.places.filter((p) => !p.gone || p.id === draft.placeId);
+    places.replaceChildren(...list.map((p) => h('button', { 'aria-pressed': String(p.id === draft.placeId), onclick: () => { draft.placeId = p.id; drawPlaces(); } }, p.name)),
+      h('button', { onclick: () => openPlace(null, (p) => { draft.placeId = p.id; drawPlaces(); }) }, '+ מקום חדש'));
+  }
+  function rowBox(r) {
+    const words = h('p', { class: 'words' }), out = h('output', {});
+    const hour = h('select', { 'aria-label': 'שעות', onchange: () => set(+hour.value * 60 + +minute.value) }, Array.from({ length: 25 }, (_, i) => h('option', { value: String(i) }, String(i))));
+    const minute = h('select', { 'aria-label': 'דקות', onchange: () => set(+hour.value * 60 + +minute.value) });
+    const show = () => {
+      const m = r.min % 60, list = Array.from({ length: 12 }, (_, i) => i * 5);
+      if (!list.includes(m)) list.push(m);
+      minute.replaceChildren(...list.sort((a, b) => a - b).map((x) => h('option', { value: String(x) }, pad(x))));
+      hour.value = String(Math.floor(r.min / 60)); minute.value = String(m);
+      words.textContent = hoursInWords(r.min); out.textContent = money(pay(r.min, r.rate || 0)); count();
+    };
+    const set = (min) => { r.min = Math.max(0, Math.min(1440, min)); show(); };
+    const rate = h('input', { type: 'text', inputmode: 'decimal', id: `rate-${r.id}`, autocomplete: 'off', oninput: () => { r.rate = typed(rate.value); show(); } });
+    rate.value = r.rate;
+    const who = h('select', { 'aria-label': 'עובד', onchange: () => {
+      const had = r.workerId; r.workerId = who.value || null;
+      if (had && r.workerId) { r.rate = worker(r.workerId).rate; rate.value = r.rate; }
+      drawAdders(); show();
+    } }, r.workerId ? null : h('option', { value: '' }, 'בחר עובד'),
+    state.workers.filter((w) => !w.gone || w.id === r.workerId).map((w) => h('option', { value: w.id }, w.name)));
+    who.value = r.workerId || '';
+    show();
+    const el = h('div', { class: 'row' },
+      h('div', { class: 'row-top' }, who, h('button', { 'aria-label': 'הסרת העובד מהמשמרת', onclick: () => { draft.rows = draft.rows.filter((x) => x !== r); el.remove(); drawAdders(); count(); } }, icon('trash'))),
+      h('div', { class: 'time' }, h('button', { 'aria-label': 'חצי שעה פחות', onclick: () => set(r.min - 30) }, '−'), hour, h('b', {}, ':'), minute, h('button', { 'aria-label': 'חצי שעה יותר', onclick: () => set(r.min + 30) }, '+')),
+      words, h('div', { class: 'row-foot' }, h('label', { for: `rate-${r.id}` }, '₪ לשעה'), rate, out));
+    return el;
+  }
+  function add(w) {
+    const r = { id: uid(), workerId: w.id, min: draft.rows.at(-1)?.min ?? 300, rate: w.rate };
+    draft.rows.push(r); rows.append(rowBox(r)); drawAdders();
+  }
+  function drawAdders() {
+    const used = new Set(draft.rows.map((r) => r.workerId));
+    adders.replaceChildren(...state.workers.filter((w) => !w.gone && !used.has(w.id)).map((w) => h('button', { onclick: () => add(w) }, `+ ${w.name}`)),
+      h('button', { onclick: () => openWorker(null, add) }, '+ עובד חדש'));
+  }
+  function drawChecks() {
+    checks.replaceChildren(...draft.checks.map((c) => h('div', { class: 'check' }, h('span', { class: 'tag' }, 'לבדוק'), h('p', {}, c.text),
+      h('button', { class: 'btn', onclick: () => { draft.checks = draft.checks.filter((x) => x !== c); drawChecks(); } }, 'בדקתי, זה נכון'))));
+  }
+  async function store() {
+    const fail = (t) => { error.textContent = t; };
+    if (!goodDate(draft.date)) return fail('צריך לבחור תאריך.');
+    if (!draft.placeId) return fail('צריך לבחור מקום עבודה.');
+    if (!draft.rows.length && !draft.tip) return fail('צריך להוסיף לפחות עובד אחד.');
+    if (draft.rows.some((r) => r.min === 0)) return fail('יש עובד עם 0 שעות.');
+    if (draft.rows.some((r) => r.rate === null || !(r.rate <= 9999))) return fail('השכר לשעה לא נכון. כתוב מספר, למשל 45.');
+    if (draft.tip !== null && !(draft.tip <= 999999)) return fail('הטיפ לא נכון. כתוב מספר, למשל 800.');
+    if (draft.date !== shift?.date && dateOf(draft.date) - new Date() > 31 * 864e5 && !await ask('התאריך רחוק', `בחרת ${dayName(draft.date)} ${draft.date.slice(0, 4)}. זה נכון?`, 'כן, זה נכון')) return undefined;
+    /* What was corrected no longer needs checking. */
+    const old = shift ? JSON.parse(before) : null;
+    draft.checks = draft.checks.filter((c) => {
+      const row = draft.rows.find((r) => r.id === c.row), was = old?.rows.find((r) => r.id === c.row);
+      if (c.kind === 'tip') return draft.tip === null;
+      if (c.kind === 'date') return draft.date === old?.date;
+      if (c.row) return !!row && row.rate === was?.rate && row.min === was?.min;
+      return true;
+    });
+    const previous = state.shifts;
+    state.shifts = isNew ? [...previous, draft] : previous.map((s) => (s.id === shift.id ? draft : s));
+    if (!save()) { state.shifts = previous; return undefined; }
+    month = draft.date.slice(0, 7); win.close(); draw(true); toast('נשמר');
+    return undefined;
+  }
+  async function remove() {
+    if (!await ask('למחוק את המשמרת?', `${dayName(shift.date)}, ${placeName(shift.placeId)}. אי אפשר לבטל את זה.`, 'כן, למחוק', true)) return;
+    state.shifts = state.shifts.filter((s) => s.id !== shift.id); save(); win.close(); draw(true); toast('המשמרת נמחקה');
+  }
+  drawPlaces(); drawAdders(); drawChecks(); rows.append(...draft.rows.map(rowBox)); count();
+  box.append(checks, h('label', { for: 'f-date' }, 'תאריך'), date, h('div', { class: 'label' }, 'מקום'), places,
+    h('div', { class: 'label' }, 'מי עבד וכמה שעות'), rows, h('div', { class: 'label' }, 'הוספת עובד'), adders,
+    h('label', { for: 'f-tip' }, 'טיפ של היום (₪)'), tip,
+    isNew ? null : h('button', { class: 'btn danger', onclick: remove }, 'מחיקת המשמרת'),
+    h('div', { class: 'foot' }, h('div', { class: 'top' }, split, total), error,
+      h('div', { class: 'pair' }, h('button', { class: 'btn primary', onclick: store }, 'שמירה'), h('button', { class: 'btn', onclick: () => win.tryClose() }, 'סגירה'))));
+  /* box may hold a null text node when there is no delete button */
+  [...box.childNodes].forEach((n) => n.nodeType === 3 && n.remove());
+  const win = sheet(isNew ? 'משמרת חדשה' : 'עריכת משמרת', box, () => JSON.stringify(draft) === before || ask('לצאת בלי לשמור?', 'השינויים שעשית לא יישמרו.', 'לצאת בלי לשמור', true));
+}
+
+/* ---------- workers and places ---------- */
+function openWorker(w, then) {
+  const name = h('input', { type: 'text', id: 'f-name', maxlength: '60', autocomplete: 'off' }), rate = h('input', { type: 'text', inputmode: 'decimal', id: 'f-rate', autocomplete: 'off' });
+  const error = h('p', { class: 'error', role: 'alert' });
+  name.value = w?.name || ''; rate.value = w?.rate ?? RATE;
+  const store = () => {
+    const n = name.value.trim(), r = typed(rate.value);
+    if (!n) { error.textContent = 'צריך לכתוב שם.'; return; }
+    if (state.workers.some((x) => !x.gone && x !== w && x.name === n)) { error.textContent = 'כבר יש עובד בשם הזה.'; return; }
+    if (r === null || !(r <= 9999)) { error.textContent = 'השכר לשעה לא נכון. כתוב מספר, למשל 45.'; return; }
+    const item = w || { id: uid(), gone: false };
+    item.name = n; item.rate = r;
+    if (!w) state.workers.push(item);
+    save(); win.close(); draw(true); then?.(item); if (!then) toast('נשמר');
+  };
+  const remove = async () => {
+    const used = state.shifts.some((s) => s.rows.some((r) => r.workerId === w.id));
+    if (!await ask(`למחוק את ${w.name}?`, used ? 'המשמרות שכבר נרשמו והסכומים שלהן יישארו. השם רק לא יופיע במשמרות חדשות.' : 'העובד יימחק מהרשימה.', 'כן, למחוק', true)) return;
+    if (used) w.gone = true; else state.workers = state.workers.filter((x) => x !== w);
+    save(); win.close(); draw(true); toast('נמחק');
+  };
+  const win = sheet(w ? 'עריכת עובד' : 'עובד חדש', h('div', {}, h('label', { for: 'f-name' }, 'שם'), name, h('label', { for: 'f-rate' }, 'שכר לשעה (₪)'), rate,
+    w ? h('p', {}, 'שכר חדש ישפיע על משמרות חדשות. במשמרת שכבר נרשמה משנים את השכר בתוך המשמרת.') : null, error,
+    h('button', { class: 'btn primary', onclick: store }, 'שמירה'), w ? h('button', { class: 'btn danger', onclick: remove }, 'מחיקה') : null,
+    h('button', { class: 'btn plain', onclick: () => win.close() }, 'ביטול')));
+}
+function openPlace(p, then) {
+  const name = h('input', { type: 'text', id: 'f-name', maxlength: '60', autocomplete: 'off' }), note = h('input', { type: 'text', id: 'f-note', maxlength: '120', autocomplete: 'off' });
+  const error = h('p', { class: 'error', role: 'alert' });
+  name.value = p?.name || ''; note.value = p?.note || '';
+  const store = () => {
+    const n = name.value.trim();
+    if (!n) { error.textContent = 'צריך לכתוב שם.'; return; }
+    if (state.places.some((x) => !x.gone && x !== p && x.name === n)) { error.textContent = 'כבר יש מקום בשם הזה.'; return; }
+    const item = p || { id: uid(), gone: false, checks: [] };
+    if (p && (p.name !== n || p.note !== note.value.trim())) item.checks = [];
+    item.name = n; item.note = note.value.trim();
+    if (!p) state.places.push(item);
+    save(); win.close(); draw(true); then?.(item); if (!then) toast('נשמר');
+  };
+  const remove = async () => {
+    const used = state.shifts.some((s) => s.placeId === p.id);
+    if (!await ask(`למחוק את ${p.name}?`, used ? 'המשמרות שכבר נרשמו שם יישארו. המקום רק לא יופיע במשמרות חדשות.' : 'המקום יימחק מהרשימה.', 'כן, למחוק', true)) return;
+    if (used) p.gone = true; else state.places = state.places.filter((x) => x !== p);
+    save(); win.close(); draw(true); toast('נמחק');
+  };
+  const checks = h('div', {}, (p?.checks || []).map((c) => h('div', { class: 'check' }, h('span', { class: 'tag' }, 'לבדוק'), h('p', {}, c.text))));
+  const win = sheet(p ? 'עריכת מקום' : 'מקום חדש', h('div', {}, checks, h('label', { for: 'f-name' }, 'שם המקום'), name, h('label', { for: 'f-note' }, 'כתובת או הערה (לא חובה)'), note, error,
+    h('button', { class: 'btn primary', onclick: store }, 'שמירה'), p ? h('button', { class: 'btn danger', onclick: remove }, 'מחיקה') : null,
+    h('button', { class: 'btn plain', onclick: () => win.close() }, 'ביטול')));
+}
+
+/* ---------- things to check ---------- */
+function openChecks() {
+  const list = h('div', {});
+  const fill = () => {
+    const all = allChecks();
+    if (!all.length) { win?.close(); toast('הכול נבדק'); return; }
+    list.replaceChildren(...all.map((c) => h('div', { class: 'check' }, h('b', {}, c.shift ? dayName(c.shift.date) : `מקום: ${c.place.name}`), h('p', {}, c.text),
+      h('div', { class: c.kind === 'name' ? '' : 'pair' }, h('button', { class: 'btn primary', onclick: () => { win.close(); if (c.shift) openShift(c.shift); else openPlace(c.place); } }, 'לתקן'),
+        c.kind === 'name' ? '' : h('button', { class: 'btn', onclick: () => { approve(c); save(); draw(true); fill(); } }, c.kind === 'tip' ? 'לא היה טיפ' : 'זה נכון')))));
+  };
+  let win = null;
+  fill();
+  win = sheet('לבדוק', h('div', {}, list, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+}
+
+/* ---------- backup ---------- */
+const backupText = () => JSON.stringify({ app: 'yomit', saved: new Date().toISOString(), data: state });
+const backupFile = (ext, type) => new File([backupText()], `yomit-backup-${today()}.${ext}`, { type });
+function canShareFile() { try { return !!navigator.canShare?.({ files: [new File(['x'], 'x.txt', { type: 'text/plain' })] }); } catch { return false; } }
+function backedUp(text) { try { localStorage.setItem(KEY_BACKUP, Date.now()); localStorage.setItem('yomit.backup.real', Date.now()); } catch { /* fine */ } draw(true); toast(text); }
+function downloadBackup() {
+  const url = URL.createObjectURL(backupFile('json', 'application/json'));
+  const a = h('a', { href: url, download: `yomit-backup-${today()}.json` });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+  backedUp('הגיבוי נשמר בתיקיית ההורדות');
+}
+async function shareBackup() {
+  try { await navigator.share({ files: [backupFile('txt', 'text/plain')] }); backedUp('הגיבוי נשלח'); }
+  catch (e) { if (e.name !== 'AbortError') toast('השליחה לא הצליחה. נסה "שמירת גיבוי לקובץ".'); }
+}
+async function restoreFile(file) {
+  let data = null;
+  try { if (file.size < 2e7) { const j = JSON.parse(await file.text()); if (j?.app === 'yomit') data = clean(j.data); } } catch { /* handled below */ }
+  if (!data) { toast('זה לא קובץ גיבוי של יומית'); return; }
+  if (!await ask('לשחזר מהקובץ?', `בקובץ יש ${data.shifts.length} משמרות. הן יחליפו את ${state.shifts.length} המשמרות שבטלפון.`, 'כן, לשחזר')) return;
+  try { localStorage.setItem(KEY_OLD, JSON.stringify(state)); } catch { /* the restore itself matters more */ }
+  const old = state; state = data;
+  if (!save()) { state = old; return; }
+  draw(true); toast('השחזור הצליח');
+}
+async function undoRestore() {
+  let data = null;
+  try { data = clean(JSON.parse(read(KEY_OLD))); } catch { /* handled below */ }
+  if (!data || !await ask('לחזור למה שהיה?', `יחזרו ${data.shifts.length} המשמרות שהיו לפני השחזור.`, 'כן, לחזור')) return;
+  const now = JSON.stringify(state); state = data; save();
+  try { localStorage.setItem(KEY_OLD, now); } catch { /* fine */ }
+  draw(true); toast('חזרנו למה שהיה');
+}
+
+/* ---------- the prepared data: encrypted in start.json, opened with a code ---------- */
+async function unlock(code) {
+  const key = code.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (key.length !== 12) return null;
+  const box = await (await fetch('start.json')).json();
+  const bytes = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(key), 'PBKDF2', false, ['deriveBits']);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: bytes(box.salt), iterations: box.rounds }, base, 512));
+  const mac = await crypto.subtle.importKey('raw', bits.slice(32), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+  const iv = bytes(box.iv), data = bytes(box.data), signed = new Uint8Array(iv.length + data.length);
+  signed.set(iv); signed.set(data, iv.length);
+  if (!await crypto.subtle.verify('HMAC', mac, bytes(box.mac), signed)) return null;
+  const aes = await crypto.subtle.importKey('raw', bits.slice(0, 32), 'AES-CBC', false, ['decrypt']);
+  return expand(JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-CBC', iv }, aes, data))));
+}
+/* start.json holds short lists: a day is [date, tip, [[worker number or null, minutes, rate]], [[kind, row number or null, text]]] */
+function expand(s) {
+  const workers = s.workers.map(([name, rate], i) => ({ id: `w${i}`, name, rate }));
+  return clean({
+    workers, places: [{ id: 'p0', name: s.place.name, note: s.place.note, checks: [{ id: 'cp', kind: 'place', text: s.place.check }] }],
+    shifts: s.days.map(([date, tip, rows, checks = []], d) => ({
+      id: `s${d}`, date, placeId: 'p0', tip, rows: rows.map(([w, min, rate], i) => ({ id: `s${d}r${i}`, workerId: w === null ? null : `w${w}`, min, rate })),
+      checks: checks.map(([kind, row, text], i) => ({ id: `s${d}c${i}`, kind, row: row === null ? null : `s${d}r${row}`, text })),
+    })),
+  });
+}
+async function useCode(code) {
+  let data;
+  try { data = await unlock(code); } catch { return 'לא הצלחתי לטעון. בדוק שיש אינטרנט ונסה שוב.'; }
+  if (!data) return 'הקוד לא נכון. בדוק ונסה שוב.';
+  if (state.shifts.length) return 'כבר יש משמרות בטלפון, אז לא החלפתי אותן.';
+  state = data;
+  if (!save()) return 'לא הצלחתי לשמור בטלפון.';
+  month = [...data.shifts].map((s) => s.date).sort().at(-1).slice(0, 7);
+  tab = 'days'; draw(); toast(`נטענו ${data.shifts.length} משמרות`);
+  return '';
+}
+function openCode() {
+  const code = h('input', { type: 'text', id: 'f-code', dir: 'ltr', autocomplete: 'off', autocapitalize: 'none', spellcheck: false, placeholder: 'xxxx-xxxx-xxxx' }), error = h('p', { class: 'error', role: 'alert' });
+  const start = h('button', { class: 'btn primary', onclick: async () => { start.disabled = true; error.textContent = ''; const bad = await useCode(code.value); start.disabled = false; if (bad) error.textContent = bad; else win.close(); } }, 'פתיחה');
+  const win = sheet('ברוך הבא ליומית', h('div', {}, h('p', {}, 'יש לך קוד פתיחה? הקלד אותו והמשמרות שכבר רשמת ייטענו.'), h('label', { for: 'f-code' }, 'קוד פתיחה'), code, error, start,
+    h('button', { class: 'btn plain', onclick: () => { save(); win.close(); } }, 'להתחיל בלי קוד')));
+}
+
+/* ---------- start ---------- */
+document.addEventListener('pointerdown', (e) => {
+  const b = e.target.closest?.('button');
+  if (!b || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const box = b.getBoundingClientRect(), size = Math.max(box.width, box.height) * 1.6, i = h('i', { class: 'bubble' });
+  Object.assign(i.style, { width: `${size}px`, height: `${size}px`, left: `${e.clientX - box.left - size / 2}px`, top: `${e.clientY - box.top - size / 2}px` });
+  b.append(i); setTimeout(() => i.remove(), 650);
+}, { passive: true });
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; if (tab === 'more') draw(true); });
+window.addEventListener('appinstalled', () => { installEvent = null; toast('האפליקציה הותקנה'); if (tab === 'more') draw(true); });
+window.addEventListener('storage', (e) => { if (e.key === KEY && !document.querySelector('dialog[open]')) { load(); draw(true); } });
+
+load();
+$('nav').append(...TABS.map(([id, name]) => h('button', { onclick: () => go(id) }, icon(id), name)));
+draw();
+const linkCode = location.hash.match(/^#k=([\w-]{12,20})$/)?.[1];
+if (linkCode) {
+  history.replaceState(null, '', location.pathname);
+  if (!state.shifts.length) useCode(linkCode).then((bad) => { if (bad) { toast(bad); if (fresh) openCode(); } });
+} else if (fresh) openCode();
+navigator.storage?.persist?.().catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

@@ -91,6 +91,13 @@ main.still > * { animation: none; }
 .install > .top { justify-content: flex-start; } .install svg { width: 40px; height: 40px; flex: none; color: var(--gold); }
 .install small { display: block; color: var(--dim); font-size: 16px; }
 
+/* The arrow is always there: the top of every window stays in place while the rest of it scrolls. */
+.back { flex: none; } .back svg { width: 24px; height: 24px; stroke-width: 2.6; }
+.sheet-top { position: sticky; top: -20px; z-index: 4; display: flex; align-items: center; gap: 12px; margin: -20px -16px 0; padding: 14px 16px 10px; background: color-mix(in srgb, var(--deep) 94%, transparent); border-bottom: 1px solid var(--line); }
+.sheet-top h1 { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.25; }
+dialog { scroll-padding-top: 90px; }
+.lock-bar { position: fixed; z-index: 1; top: calc(var(--top) + 8px); inset-inline-start: 18px; } .lock-bar .back { background: var(--deep); }
+
 /* ---------- how to install ---------- */
 .guide-top { display: flex; align-items: center; gap: 14px; margin-top: 8px; } .guide-top img { border-radius: 19px; } .guide-top p { margin: 0; color: var(--text); }
 .guide { list-style: none; padding: 0; }

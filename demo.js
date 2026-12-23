@@ -283,6 +283,12 @@ function demoBe(person, token = B.mine[person.id]) {
   T.data = null; T.note = ''; T.offline = ''; B.asking = person.id; B.sneak = false;
   draw(true); loadTeam();
 }
+/* Looking as someone else is a step too, so back returns to whoever it was before. */
+function demoLook(person, token) {
+  const was = personOf(demoMe()), old = read(KEY_TEAM), y = window.scrollY; if (was === person && old && (token || B.mine[person.id]) === old) return;
+  const layer = { screen: true, back: () => { dropLayer(layer); if (was?.active) demoBe(was, old || undefined); window.scrollTo(0, y); } };
+  layers.push(layer); sync(); demoBe(person, token);
+}
 function demoNewPhone(person) {
   const token = demoToken(); B.devices.push({ id: demoId(), person: person.id, token, label: 'טלפון חדש', status: 'waiting' });
   B.phones.push({ token, person: person.id });
@@ -296,13 +302,13 @@ function demoPanel() {
   newsBox.el = h('ul', { class: 'news', 'aria-live': 'off' }, B.news.map((t) => h('li', {}, t)));
   const extra = phones.some((x) => x.token === now);
   const of = (rank) => B.people.filter((p) => p.active && p.role === rank), role = me?.role, group = (p) => B.groups.find((g) => g.leader === p.id || g.members.includes(p.id))?.name;
-  const as = (rank, text) => h('button', { class: 'btn', 'aria-pressed': String(role === rank), onclick: () => { const l = of(rank), p = l.find((x) => x.id === B.last[rank]) || l[0]; if (p) demoBe(p); else toast('אין עכשיו ראש צוות. המנהל בוחר אותו ב"קבוצות וראשי צוות".'); } }, text);
+  const as = (rank, text) => h('button', { class: 'btn', 'aria-pressed': String(role === rank), onclick: () => { const l = of(rank), p = l.find((x) => x.id === B.last[rank]) || l[0]; if (p) demoLook(p); else toast('אין עכשיו ראש צוות. המנהל בוחר אותו ב"קבוצות וראשי צוות".'); } }, text);
   return h('section', { class: 'card glass demo-card' }, h('h2', {}, 'עולם הבדיקה'),
     as('manager', 'תראה לי בתור מנהל'), as('leader', 'תראה לי בתור ראש צוות'), as('worker', 'תראה לי בתור עובד'), role === 'dev' ? null : as('dev', 'חזרה למסך המתכנת'),
     me ? h('p', { class: 'rank' }, `עכשיו אתה רואה מה ש${me.name} רואה. ${RANK[role]}: ${RANK_CAN[role]}.`) : null,
-    role === 'leader' || role === 'worker' ? h('div', { class: 'chips' }, of(role).map((p) => chip(group(p) ? `${p.name}, ${group(p)}` : p.name, me.id === p.id && !extra, () => demoBe(p)))) : null,
+    role === 'leader' || role === 'worker' ? h('div', { class: 'chips' }, of(role).map((p) => chip(group(p) ? `${p.name}, ${group(p)}` : p.name, me.id === p.id && !extra, () => demoLook(p)))) : null,
     !phones.length ? null : h('div', { class: 'chips' },
-      phones.map((x) => chip(`${personOf(x.person).name}, טלפון חדש`, x.token === now, () => demoBe(personOf(x.person), x.token)))),
+      phones.map((x) => chip(`${personOf(x.person).name}, טלפון חדש`, x.token === now, () => demoLook(personOf(x.person), x.token)))),
     h('h2', { class: 'gap' }, 'מה הבוטים עושים'), newsBox.el,
     h('details', { open: B.tools, ontoggle: (e) => { B.tools = e.target.open; } }, h('summary', {}, 'דברים לנסות'), h('div', { class: 'chips' }, chip(B.on ? 'לעצור את הבוטים' : 'להפעיל את הבוטים', false, () => { B.on = !B.on; draw(true); }),
       chip('שניים על אותו מקום', false, () => { const t = demoRace(); toast(t || 'אין עכשיו משמרת מתאימה. פתח שבוע או הוסף משמרת.'); loadTeam(); }),
@@ -314,7 +320,12 @@ function demoPanel() {
 }
 
 /* ---------- start and end ---------- */
-const leaveDemo = (to = '') => { history.replaceState(null, '', location.pathname + to); location.reload(); };
+/* Back to the screen it was opened from, which is the step before this page in the history. If there is no such step, the app simply opens. */
+function leaveDemo() {
+  const plain = () => { sessionStorage.removeItem(KEY_RETURN); history.replaceState(null, '', location.pathname); location.reload(); };
+  if (sessionStorage.getItem(KEY_RETURN) === null) { plain(); return; }
+  layers.length = 0; clearTimeout(moving); moving = setTimeout(plain, 1500); history.go(-(depth + 1));
+}
 /* Only the phone of the dev may open this, and the real server is the one that says so. This is the one question that leaves the phone. */
 async function demoAllowed() {
   let token = null; try { token = localStorage.getItem(KEY_TEAM); } catch { /* then there is none */ }
@@ -329,18 +340,19 @@ function demoWipe() {
   clearInterval(B.timer); FAKE.clear(); state = blank(); newsBox.el = null;
   Object.assign(B, { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], mine: {}, phones: [], codes: {}, news: [], last: {}, asking: null, gone: true });
   T.turn++; T.data = null; T.week = null; T.note = ''; T.offline = '';
-  draw(); window.scrollTo(0, 0);
+  layers.splice(1); draw(); window.scrollTo(0, 0); sync();
 }
 const demoGone = () => [h('section', { class: 'empty glass' }, h('h2', {}, 'הבדיקה נמחקה'), h('p', {}, 'לא נשאר ממנה כלום. העובדים והמשמרות האמיתיים לא השתנו.'),
-  h('button', { class: 'btn primary', onclick: () => leaveDemo('#t') }, 'חזרה לסידור האמיתי'), h('button', { class: 'btn', onclick: () => location.reload() }, 'עולם בדיקה חדש'))];
+  h('button', { class: 'btn primary', onclick: leaveDemo }, 'חזרה לסידור האמיתי'), h('button', { class: 'btn', onclick: () => location.reload() }, 'עולם בדיקה חדש'))];
 async function startDemo() {
+  layers.push({ screen: true, back: leaveDemo }); drawHead(); sync();
   $('main').replaceChildren(h('section', { class: 'empty glass' }, h('h2', {}, 'פותח את עולם הבדיקה...')));
   const may = await demoAllowed();
   if (may === 'no') { leaveDemo(); return; }
   if (may === 'net') { $('main').replaceChildren(h('section', { class: 'empty glass' }, h('h2', {}, 'אין חיבור לשרת'), h('p', {}, 'צריך אינטרנט כדי לפתוח את עולם הבדיקה.'), h('button', { class: 'btn primary', onclick: () => location.reload() }, 'לנסות שוב'), h('button', { class: 'btn plain', onclick: () => leaveDemo() }, 'חזרה ליומית'))); return; }
   demoWorld();
   document.documentElement.classList.add('demo');
-  document.body.prepend(h('div', { id: 'strip', role: 'note' }, h('b', {}, 'מצב בדיקה – הכל מזויף'), h('button', { onclick: () => leaveDemo('#t') }, 'צא ממצב בדיקה')));
+  document.body.prepend(h('div', { id: 'strip', role: 'note' }, h('b', {}, 'מצב בדיקה – הכל מזויף'), h('button', { onclick: leaveDemo }, 'צא ממצב בדיקה')));
   showTeam(); demoNewPhone(personOf(B.groups[0].members[1]));
   B.timer = setInterval(demoTick, 5000);
 }

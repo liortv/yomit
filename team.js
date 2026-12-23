@@ -93,10 +93,19 @@ function choosePart() {
   });
 }
 /* For people who came for the schedule only. It ends when they ask for the hours, and then the password is needed. */
-function showTeam() {
-  teamShell = true; tab = 'sidur'; draw(); loadTeam();
-  return new Promise((done) => { leaveShell = () => { teamShell = false; tab = 'home'; $('main').replaceChildren(); done(); }; });
+function showTeam(asked) {
+  return new Promise((done) => {
+    const end = (to) => { dropFirst(); teamShell = false; tab = 'home'; $('main').replaceChildren(); done(to); };
+    teamShell = true; tab = 'sidur'; leaveShell = () => end('hours');
+    /* This is the main screen of a worker. Only before entering, whoever chose the wrong part can go back to the question. */
+    if (asked && !teamToken()) { T.first = { screen: true, back: () => end('back') }; layers.push(T.first); sync(); }
+    draw(); loadTeam();
+  });
 }
+const dropFirst = () => { if (T.first) { const l = T.first; T.first = null; dropLayer(l); } };
+/* The test world is opened from the window of the dev, so that is where it goes back to. */
+const enterDemo = () => { sessionStorage.setItem(KEY_RETURN, '1'); location.hash = 'demo'; };
+async function openDevAgain() { await loadTeam(); if (T.data?.dev) openDev(); hold = false; sync(); }
 const openTeam = () => { go('sidur'); loadTeam(); };
 
 /* ---------- the screen ---------- */
@@ -140,7 +149,7 @@ async function enterTeam(name, code) {
     if (r.error) return why(r.error);
     if (!write(KEY_TEAM, token)) return 'לא הצלחתי לשמור בטלפון.';
     write(KEY_NEWTOKEN, null); write(KEY_TEAMLINK, null); T.note = ''; T.data = null; T.week = null;
-    draw(true); await loadTeam();
+    dropFirst(); draw(true); await loadTeam();
     return '';
   }
   return why('again');
@@ -320,7 +329,7 @@ function editGroup(g, done) {
 
 /* ---------- only the dev ---------- */
 const NEED_SERVER = 9; /* the version of setup.sql that this app needs */
-const HISTORY = ['10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
+const HISTORY = ['11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
 function openDev() {
   const box = h('div', {}), when = (t) => (t ? `${dayName(t.slice(0, 10))}, ${t.slice(11, 16)}` : 'עוד לא');
   let live = 'בודק...';
@@ -332,12 +341,12 @@ function openDev() {
       if (!await ask(`למנות את ${p.name} למנהל?`, `${p.name} יראה את השעות והשכר של כולם, מיד.${boss ? ` ${boss.name} יהפוך לעובד רגיל, ויראה רק את שלו.` : ''}`, 'כן, למנות', true)) return;
       const r = await act('manager_set', { p_person: p.id }, 'המנהל הוחלף'); if (r) { fill(); showCode(r); }
     };
-    box.replaceChildren(DEMO ? '' : h('section', { class: 'card glass' }, h('h2', {}, 'מצב בדיקה'), h('p', {}, 'עולם מוכן עם בוטים, שתי קבוצות ושבועיים של משמרות, שעות, שכר וטיפים. לא נוגע בעובדים האמיתיים, ולא נשמר בשרת.'), h('button', { class: 'btn primary', onclick: () => { location.hash = 'demo'; } }, 'לפתוח את עולם הבדיקה')),
+    box.replaceChildren(DEMO ? '' : h('section', { class: 'card glass' }, h('h2', {}, 'מצב בדיקה'), h('p', {}, 'עולם מוכן עם בוטים, שתי קבוצות ושבועיים של משמרות, שעות, שכר וטיפים. לא נוגע בעובדים האמיתיים, ולא נשמר בשרת.'), h('button', { class: 'btn primary', onclick: enterDemo }, 'לפתוח את עולם הבדיקה')),
       h('section', { class: 'card glass' }, h('h2', {}, 'המנהל'), h('p', {}, boss ? `המנהל עכשיו: ${boss.name}. רק אתה יכול להחליף אותו.` : 'אין עכשיו מנהל.'), pick, h('button', { class: 'btn', onclick: appoint }, 'למנות למנהל')),
       h('section', { class: 'card glass' }, h('h2', {}, 'גרסאות'), line('הטלפון הזה', '', String(VERSION)), line('באתר', '', live), line('השרת', d.server < NEED_SERVER ? 'כדאי להריץ שוב את setup.sql' : '', String(d.server)), d.phones.map((p) => line(p.name, p.label, p.app ? `גרסה ${p.app}` : 'לא ידוע')),
         h('details', {}, h('summary', {}, 'מה היה בכל גרסה'), HISTORY.map((t) => h('p', {}, t)))),
       h('section', { class: 'card glass' }, h('h2', {}, 'השרת'), line('גיבוי אחרון', '', when(d.backup)), line('ביקור אחרון נגד הירדמות', '', when(d.visit))),
-      h('section', { class: 'card glass' }, h('h2', {}, 'כלים'), h('button', { class: 'btn', onclick: openCheck }, 'בדיקת אבטחה'), teamShell ? null : h('button', { class: 'btn', onclick: () => { win.close(); go('more'); } }, 'הגדרות הטלפון הזה')));
+      h('section', { class: 'card glass' }, h('h2', {}, 'כלים'), h('button', { class: 'btn', onclick: openCheck }, 'בדיקת אבטחה'), teamShell ? null : h('button', { class: 'btn', onclick: () => { win.close(); go('more', openDev); } }, 'הגדרות הטלפון הזה')));
   };
   const win = sheet('מתכנת', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
   fill();

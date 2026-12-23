@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 10;
+const VERSION = 11;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -224,15 +224,20 @@ function approve(check) {
 }
 
 /* ---------- the back button of the phone ---------- */
-/* Every screen or window that is open is a layer, and has one step in the browser's history. Back closes the top one. */
-const layers = [];
+/* Every screen or window that is open is a layer, and has one step in the browser's history. Back closes the top one.
+   The arrow on the screen, the button of the phone and the swipe of the iPhone all do the same thing: they call back() of the top layer. */
+const layers = [], KEY_RETURN = 'yomit.return';
+const goBack = () => layers.at(-1)?.back();
+const backButton = (press = goBack) => h('button', { type: 'button', class: 'back', onclick: press }, icon('right'), 'חזרה');
+/* After the test world the app starts again, and nothing in the history moves until the same screens are open once more. */
+let hold = false;
 let depth = Number(history.state?.y) || 0, moving = 0;
 history.scrollRestoration = 'manual';
 /* Runs after everything that happens in one click, so closing one window and opening another changes nothing. */
 let syncTimer;
 function sync() { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 0); }
 function syncNow() {
-  if (moving) return;
+  if (moving || hold) return;
   while (depth < layers.length) { depth++; history.pushState({ y: depth }, ''); }
   if (depth > layers.length) {
     moving = setTimeout(() => { moving = 0; depth = Number(history.state?.y) || 0; }, 1000);
@@ -249,12 +254,13 @@ window.addEventListener('popstate', (e) => {
   for (let i = 0; i < steps; i++) { const before = layers.length; layers.at(-1).back(); if (layers.length >= before) break; }
   sync();
 });
-const dropLayer = (layer) => { const i = layers.indexOf(layer); if (i >= 0) layers.splice(i, 1); sync(); };
+/* shown() is for a window that has to be up to date when the one above it closes. */
+const dropLayer = (layer) => { const i = layers.indexOf(layer); if (i >= 0) { layers.splice(i, 1); if (i === layers.length) layers.at(-1)?.shown?.(); } sync(); };
 
 /* ---------- windows ---------- */
 function sheet(title, body, canClose) {
   const head = h('h1', { tabindex: '-1', autofocus: true }, title);
-  const el = h('dialog', { closedby: 'none' }, head, body);
+  const el = h('dialog', { closedby: 'none' }, h('div', { class: 'sheet-top' }, backButton(() => tryClose()), head), body);
   const close = () => {
     dropLayer(layer);
     if (el.classList.contains('closing')) return;
@@ -276,7 +282,7 @@ function sheet(title, body, canClose) {
   });
   document.body.append(el); el.showModal(); head.focus();
   layers.push(layer); sync();
-  return { el, close, tryClose };
+  return { el, close, tryClose, layer };
 }
 function ask(title, text, yes, danger) {
   return new Promise((done) => {
@@ -297,12 +303,21 @@ function draw(still) {
   const main = $('main');
   main.className = still ? 'still' : '';
   main.replaceChildren(...{ home: homeScreen, days: daysScreen, sum: sumScreen, team: teamScreen, places: placesScreen, more: moreScreen, sidur: sidurScreen }[tab]().filter(Boolean));
-  document.querySelector('header').replaceChildren(tab === 'home' || teamShell ? h('img', { src: 'icon-192.png', alt: '', width: '42', height: '42' })
-    : h('button', { class: 'back', onclick: () => go('home') }, icon('right'), 'חזרה'), h('h1', { id: 'title' }, TITLES[tab]));
+  drawHead();
 }
-function go(to) {
-  const at = layers.findIndex((l) => l.screen);
-  if (to === 'home') { if (at >= 0) layers.splice(at, 1); } else if (at < 0) layers.unshift({ screen: true, back: () => go('home') });
+/* The main screen has nothing to go back to, so there the picture is shown instead of the arrow. */
+function drawHead() {
+  document.querySelector('header').replaceChildren(layers.some((l) => l.screen) ? backButton() : h('img', { src: 'icon-192.png', alt: '', width: '42', height: '42' }), h('h1', { id: 'title' }, TITLES[tab]));
+}
+/* Each screen remembers the one before it, with its month and the place it was scrolled to. "again" opens the window that was open there. */
+function go(to, again) {
+  if (to === 'home') { for (const l of layers.filter((x) => x.screen)) layers.splice(layers.indexOf(l), 1); }
+  else if (to !== tab) {
+    const from = { tab, month, y: window.scrollY }, layer = { screen: true, back: () => {
+      dropLayer(layer); tab = from.tab; month = from.month; draw(); window.scrollTo(0, from.y); again?.();
+    } };
+    layers.push(layer);
+  }
   tab = to; draw(); window.scrollTo(0, 0); sync();
 }
 
@@ -692,12 +707,12 @@ function openChecks() {
     const all = allChecks();
     if (!all.length) { win?.close(); toast('הכול נבדק'); return; }
     list.replaceChildren(...all.map((c) => h('div', { class: 'check' }, h('b', {}, c.shift ? dayName(c.shift.date) : `מקום: ${c.place.name}`), h('p', {}, c.text),
-      h('div', { class: c.kind === 'name' ? '' : 'pair' }, h('button', { class: 'btn primary', onclick: () => { win.close(); if (c.shift) openShift(c.shift); else openPlace(c.place); } }, 'לתקן'),
+      h('div', { class: c.kind === 'name' ? '' : 'pair' }, h('button', { class: 'btn primary', onclick: () => { if (c.shift) openShift(c.shift); else openPlace(c.place); } }, 'לתקן'),
         c.kind === 'name' ? '' : h('button', { class: 'btn', onclick: () => { approve(c); save(); draw(true); fill(); } }, c.kind === 'tip' ? 'לא היה טיפ' : 'זה נכון')))));
   };
   let win = null;
   fill();
-  win = sheet('לבדוק', h('div', {}, list, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  win = sheet('לבדוק', h('div', {}, list, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה'))); win.layer.shown = fill;
 }
 
 /* ---------- backup ---------- */
@@ -863,11 +878,14 @@ function newPass(button, done) {
 function changePass() {
   const win = sheet('סיסמה חדשה', h('div', {}, newPass('שמירה', () => { win.close(); toast('הסיסמה הוחלפה'); }), h('button', { class: 'btn plain', onclick: () => win.close() }, 'ביטול')));
 }
-function lockScreen() {
+/* Resolves with false when the person went back to the screen before it, which is possible only if there was one. */
+function lockScreen(canLeave) {
   return new Promise((open) => {
-    const box = h('div', { class: 'lock-box' }), el = h('div', { id: 'lock' }, box);
+    const box = h('div', { class: 'lock-box' }), bar = h('div', { class: 'lock-bar' }, backButton()), el = h('div', { id: 'lock' }, bar, box), steps = [];
+    const end = (ok) => { for (const l of steps.splice(0)) dropLayer(l); el.classList.add('opened'); setTimeout(() => el.remove(), 350); open(ok); };
+    const step = (back) => { const l = { back: () => { steps.splice(steps.indexOf(l), 1); dropLayer(l); back(); bar.hidden = !steps.length; } }; steps.push(l); layers.push(l); sync(); bar.hidden = false; };
     const top = (title, text) => [h('img', { src: 'icon-192.png', alt: '', width: '92', height: '92' }), h('h1', {}, title), h('p', {}, text)];
-    const done = () => { el.classList.add('opened'); setTimeout(() => el.remove(), 350); open(); };
+    const done = () => end(true);
     const choose = () => box.replaceChildren(...top('בחר סיסמה', 'תקליד אותה פעם אחת, והטלפון יזכור. אפשר מספרים או אותיות.'), newPass('כניסה', done));
     const forgot = () => {
       const code = h('input', { type: 'text', dir: 'ltr', 'aria-label': 'קוד פתיחה', placeholder: 'xxxx-xxxx-xxxx', autocomplete: 'off', autocapitalize: 'none', maxlength: '40' });
@@ -875,8 +893,8 @@ function lockScreen() {
       box.replaceChildren(...top('שכחתי סיסמה', 'הקלד את הקוד שבסוף הקישור שקיבלת. המשמרות לא יימחקו.'), h('form', { onsubmit: async (e) => {
         e.preventDefault(); ok.disabled = true; let good = null;
         try { good = await unlock(code.value); error.textContent = good ? '' : 'הקוד לא נכון.'; } catch { error.textContent = 'לא הצלחתי לבדוק. נסה שוב.'; }
-        ok.disabled = false; if (good) choose();
-      } }, code, error, ok, h('button', { class: 'btn plain', type: 'button', onclick: enter }, 'חזרה')));
+        ok.disabled = false; if (good) { step(forgot); choose(); }
+      } }, code, error, ok, h('button', { class: 'btn plain', type: 'button', onclick: goBack }, 'חזרה')));
     };
     const enter = () => {
       const pass = passField('p-now', 'סיסמה', 'current-password'), error = h('p', { class: 'error', role: 'alert' }), ok = h('button', { class: 'btn primary', type: 'submit' }, 'כניסה');
@@ -892,8 +910,9 @@ function lockScreen() {
         if (good) { write(KEY_PASSOK, '1'); write(KEY_TRIES, null); done(); return; }
         write(KEY_TRIES, n + 1 >= 5 ? `0 ${Date.now() + 60000}` : `${n + 1} 0`);
         pass.value = ''; error.textContent = 'הסיסמה לא נכונה.';
-      } }, pass, error, ok, eye(pass), h('button', { class: 'btn plain', type: 'button', onclick: forgot }, 'שכחתי סיסמה')));
+      } }, pass, error, ok, eye(pass), h('button', { class: 'btn plain', type: 'button', onclick: () => { step(enter); forgot(); } }, 'שכחתי סיסמה')));
     };
+    bar.hidden = true; if (canLeave) step(() => end(false));
     if (savedPass()) enter(); else choose();
     document.body.append(el);
   });
@@ -945,6 +964,7 @@ async function start() {
   linkCode = location.hash.match(/^#k=([\w-]{12,20})$/)?.[1];
   const codeKept = linkCode ? write(KEY_CODE, linkCode) : true;
   const fromTeam = teamOn() && takeTeamLink(location.hash);
+  const fromDemo = sessionStorage.getItem(KEY_RETURN) !== null; sessionStorage.removeItem(KEY_RETURN); hold = fromDemo;
   if (location.hash && codeKept) history.replaceState(history.state, '', location.pathname);
   sync();
   $('nav')?.remove();
@@ -960,15 +980,22 @@ async function start() {
   /* The guide comes once. On the iPhone it is before the password, because there the installed app asks for one again. */
   let guide = !await isInstalled() && read(KEY_GUIDE) === null && phone !== 'other';
   /* Who comes only for the schedule gets it at once, without a password. A phone that has hours on it always opens with the hours. */
-  if (teamOn()) {
-    const mine = !isEmpty(state) || !!savedPass() || read(KEY_CODE) !== null || !!linkCode;
-    if (fromTeam && !mine) write(KEY_MODE, 'team');
-    const part = read(KEY_MODE) || (mine ? 'mine' : await choosePart());
-    if (part === 'team') { const left = showTeam(); if (guide) { guide = false; await openGuide(); } await left; }
+  const mine = !isEmpty(state) || !!savedPass() || read(KEY_CODE) !== null || !!linkCode;
+  if (fromTeam && !mine) write(KEY_MODE, 'team');
+  let part = teamOn() ? read(KEY_MODE) || (mine ? 'mine' : null) : 'mine'; const asked = !part;
+  for (;;) {
+    part ||= await choosePart();
+    if (part === 'team') {
+      const left = showTeam(asked); if (fromDemo) await openDevAgain(); if (guide) { guide = false; await openGuide(); }
+      if (await left === 'back') { write(KEY_MODE, null); part = null; continue; }
+    }
+    if (guide && apple) { guide = false; await openGuide(); }
+    const locked = !savedPass() || read(KEY_PASSOK) !== '1' || read(KEY_ALWAYS) === '1';
+    if (!locked || await lockScreen(asked || part === 'team')) break;
+    if (part !== 'team') { write(KEY_MODE, null); part = null; }
   }
-  if (guide && apple) await openGuide();
-  if (!savedPass() || read(KEY_PASSOK) !== '1' || read(KEY_ALWAYS) === '1') await lockScreen();
   ready = true; draw();
+  if (fromDemo && hold) { go('sidur'); await openDevAgain(); }
   const pending = read(KEY_CODE) !== null, added = await adding;
   if (added) { draw(true); toast(`נטענו ${added} משמרות`); }
   if (guide && !apple) await openGuide();

@@ -88,15 +88,17 @@ const kept = (key) => { try { const x = JSON.parse(read(key)); return x && typeo
 const sentNow = () => { const s = kept(KEY_SENT); return s.at === SERVER.url && s.rows && s.tips ? s : { at: SERVER.url, rows: {}, tips: {} }; };
 /* Which person in the schedule each worker on the phone is. The same name is connected by itself, and it is shown before anything is sent. */
 function whoIs() {
-  const map = kept(KEY_SENTMAP), list = T.data?.people || [], out = {};
+  const map = kept(KEY_SENTMAP), list = serverPeople(), out = {};
   for (const w of state.workers) out[w.id] = map[w.id] === '' ? '' : list.find((p) => p.id === map[w.id])?.id || list.find((p) => p.name.toLowerCase() === w.name.toLowerCase())?.id || '';
   return out;
 }
 function toSend(map = whoIs()) {
-  const sent = sentNow(), rows = {}, tips = {};
+  const sent = sentNow(), rows = {}, tips = {}, there = new Set(serverPeople().map((p) => p.id));
+  /* Whoever was removed from the server keeps the hours that were already sent under that person. */
+  const before = (src) => { try { const id = JSON.parse(sent.rows[src]).person; return id && !there.has(id) ? id : null; } catch { return null; } };
   for (const s of state.shifts) {
     const place = s.placeId ? placeName(s.placeId) : '';
-    for (const r of s.rows) rows[`${s.id}/${r.id}`] = { source: `${s.id}/${r.id}`, shift: s.id, person: map[r.workerId] || null, name: r.workerId ? workerName(r.workerId) : '', place, day: s.date, min: r.min, rate: Math.round(r.rate * 100) };
+    for (const r of s.rows) rows[`${s.id}/${r.id}`] = { source: `${s.id}/${r.id}`, shift: s.id, person: map[r.workerId] || before(`${s.id}/${r.id}`), name: r.workerId ? workerName(r.workerId) : '', place, day: s.date, min: r.min, rate: Math.round(r.rate * 100) };
     if (s.tip) tips[s.id] = { shift: s.id, day: s.date, place, amount: Math.round(s.tip * 100) };
   }
   /* Only what this phone sent and is no longer on it. An empty phone never deletes anything on the server. */
@@ -130,11 +132,12 @@ function openSend() {
     const job = toSend(map), t = payTotal(job.rows, job.tips.reduce((n, x) => n + x.amount, 0)), alone = used.filter((w) => !map[w.id]).length, checks = allChecks().length;
     if (!job.any) { box.replaceChildren(h('p', {}, state.shifts.length ? 'הכול כבר בשרת. אין מה להעביר.' : 'אין משמרות בטלפון הזה.')); return; }
     box.replaceChildren(...[h('p', {}, 'שום דבר לא עובר עד שתאשר. מה שבטלפון נשאר בטלפון.'),
+      T.data.me.role === 'dev' && !DEMO ? h('div', { class: 'check' }, h('p', {}, 'זה מעביר את מה שנרשם בטלפון שלך. אם אותן משמרות רשומות גם בטלפון של המנהל, העבר רק מאחד מהם.')) : null,
       h('section', { class: 'card glass' }, h('h2', {}, 'מה יעבור'), line('משמרות', '', String(job.shifts)), line('שעות', '', clock(t.min)), line('שכר', '', money(t.wages)), line('טיפים', '', money(t.tips)), job.gone ? line('יימחקו מהשרת', 'מחקת אותן בטלפון', String(job.gone)) : null),
       h('section', { class: 'card glass' }, h('h2', {}, 'מי זה מי'), h('p', {}, 'כל עובד יראה רק את השעות והשכר שמחוברים אליו. בדוק שהשמות נכונים.'), used.map((w) => {
         const pick = h('select', { id: `who-${w.id}`, onchange: () => { map[w.id] = pick.value; write(KEY_SENTMAP, JSON.stringify(map)); fill(); } }, h('option', { value: '' }, 'לא מחובר (העובדים לא יראו)'), T.data.people.map((p) => h('option', { value: p.id }, p.mine ? `${p.name} (אתה)` : p.name)));
         pick.value = map[w.id]; return h('div', {}, h('label', { for: `who-${w.id}` }, `${w.name} בטלפון הוא:`), pick);
-      }), alone ? h('p', {}, 'חסר שם? הוסף קודם את העובד ב"כל המשתמשים". אפשר גם להעביר עכשיו ולחבר אחר כך.') : null),
+      }), alone ? h('p', {}, 'חסר שם? הוסף קודם את העובד ב"הוספת עובד חדש". אפשר גם להעביר עכשיו ולחבר אחר כך.') : null),
       checks ? h('div', { class: 'check' }, h('span', { class: 'tag' }, 'לבדוק'), h('p', {}, `יש ${checks} דברים שעוד מסומנים "לבדוק". אפשר להעביר ולתקן אחר כך: תיקון בטלפון יחכה כאן לאישור.`)) : null,
       error, h('button', { class: 'btn primary big', onclick: async (e) => {
         const b = e.currentTarget; b.disabled = true; error.textContent = ''; write(KEY_SENTMAP, JSON.stringify(map));

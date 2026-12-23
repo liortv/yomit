@@ -1,11 +1,11 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 14;
+const VERSION = 15;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
 const KEY_CODE = 'yomit.code', KEY_NOCODE = 'yomit.nocode';
-const RATE = 45;
+const RATE = 45, WAGE_BAD = 'השכר לשעה לא נכון. כתוב מספר, למשל 45.';
 const MONTHS = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני', 'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר'];
 const DAYS = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
 const NUMBERS = ['אפס', 'אחת', 'שתיים', 'שלוש', 'ארבע', 'חמש', 'שש', 'שבע', 'שמונה', 'תשע', 'עשר', 'אחת עשרה', 'שתים עשרה'];
@@ -294,7 +294,7 @@ function ask(title, text, yes, danger) {
 }
 
 /* ---------- screens ---------- */
-const TITLES = { sidur: 'סידור עבודה', home: 'יומית', days: 'כל המשמרות', sum: 'סיכום חודשי', team: 'עובדים', places: 'מקומות עבודה', more: 'הגדרות' };
+const TITLES = { sidur: 'סידור עבודה', home: 'יומית', days: 'כל המשמרות', sum: 'סיכום חודשי', places: 'מקומות עבודה', more: 'הגדרות' };
 let tab = 'home', month = today().slice(0, 7), installEvent = null;
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -303,7 +303,7 @@ const inMonth = () => state.shifts.filter((s) => s.date.startsWith(month));
 function draw(still) {
   const main = $('main');
   main.className = still ? 'still' : '';
-  main.replaceChildren(...{ home: homeScreen, days: daysScreen, sum: sumScreen, team: teamScreen, places: placesScreen, more: teamShell ? teamMoreScreen : moreScreen, sidur: sidurScreen }[tab]().filter(Boolean));
+  main.replaceChildren(...{ home: homeScreen, days: daysScreen, sum: sumScreen, places: placesScreen, more: teamShell ? teamMoreScreen : moreScreen, sidur: sidurScreen }[tab]().filter(Boolean));
   drawHead();
 }
 /* The main screen has nothing to go back to, so there the picture is shown instead of the arrow. */
@@ -340,19 +340,14 @@ function homeScreen() {
     h('button', { class: 'sum-card glass', onclick: show('sum') },
       h('span', { class: 'sum-name' }, `${MONTHS[+now.slice(5, 7) - 1]} עד עכשיו`), h('strong', {}, money(m.all)),
       h('span', { class: 'split' }, stat('שעות', clock(m.min)), stat('עבודה', money(m.wages)), stat('טיפים', money(m.tips)))),
-    teamOn() ? h('button', { class: 'tile glass wide team-tile', onclick: openTeam }, icon('team'), h('span', {}, h('strong', {}, 'סידור עבודה'), h('small', {}, 'משמרות של כולם, ושעות ושכר של כל עובד'))) : null,
     teamOn() && bossPhone() && toSend().any ? h('button', { class: 'card glass alert', onclick: async () => { openTeam(); await loadTeam(); if (isBoss()) openSend(); } }, icon('share'), h('span', {}, h('b', {}, 'יש שעות שעוד לא בשרת'), h('small', {}, 'הן יעברו רק אם תאשר')), icon('left')) : null,
-    teamOn() ? h('p', { class: 'hint' }, 'הרישום בטלפון הזה. עובר לשרת רק אחרי אישור שלך:') : null,
     state.shifts.length || read(KEY_MODE) === 'team' ? null : h('section', { class: 'card glass alert' }, h('h2', {}, 'חסרות המשמרות מדצמבר?'), h('p', {}, 'אפשר להחזיר אותן עם הקוד שבסוף הקישור.'), h('button', { class: 'btn primary', onclick: openCode }, 'להחזיר את המשמרות')),
     h('div', { class: 'tiles' },
       tile('משמרת חדשה', 'לרשום מי עבד, כמה שעות וכמה טיפ', 'plus', () => { month = now.slice(0, 7); openShift(null); }, 'wide main'),
-      tile('עובד חדש', 'להוסיף שם ושכר', 'plus', () => openWorker(null), 'small'),
-      tile('מקום חדש', 'להוסיף מקום עבודה', 'plus', () => openPlace(null), 'small'),
-      tile('משמרות','לראות ולתקן ימים קודמים', 'days', show('days')),
+      teamOn() ? tile('סידור עבודה', 'מי עובד מתי, ושעות ושכר של כולם', 'team', openTeam, 'wide') : null,
+      tile('משמרות שנרשמו', 'לראות ולתקן ימים קודמים', 'days', show('days')),
       tile('סיכום חודשי', 'כמה כל עובד הרוויח בחודש', 'sum', show('sum')),
-      tile('עובדים', 'שמות ושכר לשעה', 'team', show('team')),
-      tile('מקומות', 'איפה עובדים', 'pin', show('places')),
-      tile('הגדרות', 'גיבוי, סיסמה והתקנה בטלפון', 'more', show('more'), 'wide')),
+      tile('הגדרות', 'גיבוי, סיסמה, מקומות עבודה והתנתקות', 'more', show('more'), 'wide')),
     checksBanner(), backupBanner()];
 }
 const bossPhone = () => { try { const d = JSON.parse(read(KEY_TEAMLAST)).data; T.data ||= d; return d.me.role === 'manager'; } catch { return false; } };
@@ -484,14 +479,9 @@ function sumScreen() {
       [...t.places].sort((a, b) => b[1] - a[1]).map(([id, sum]) => line(placeName(id), '', money(sum)))),
     checksBanner()];
 }
+/* A button in a menu: its name, and under it a small line that says what it does. */
+const menuRow = (title, sub, open, cls = '', off = false) => h('button', { class: `item ${cls}`, disabled: off, onclick: () => open() }, h('span', {}, title, h('small', {}, sub)), icon('left'));
 const item = (title, sub, open, tag) => h('button', { class: 'item', onclick: open }, h('span', {}, title, ' ', tag ? h('i', { class: 'tag' }, 'לבדוק') : null, h('small', {}, sub)), icon('edit'));
-function teamScreen() {
-  const list = state.workers.filter((w) => !w.gone);
-  return [h('button', { class: 'btn primary big', onclick: () => openWorker(null) }, '+ עובד חדש'),
-    h('p', { class: 'hint' }, list.length ? 'לחץ על שם כדי לשנות שכר או למחוק.' : 'עוד אין עובדים.'),
-    ...list.map((w) => h('section', { class: 'card glass' }, item(w.name, `${money(Math.round(w.rate * 100))} לשעה`, () => openWorker(w)),
-      h('button', { class: 'btn plus', onclick: () => openShift(null, null, { workerId: w.id }) }, icon('plus'), 'הוסף משמרת לעובד הזה')))];
-}
 function placesScreen() {
   const list = state.places.filter((p) => !p.gone);
   return [h('button', { class: 'btn primary big', onclick: () => openPlace(null) }, '+ מקום חדש'),
@@ -505,22 +495,21 @@ function moreScreen() {
   const always = read(KEY_ALWAYS) === '1';
   return [
     h('section', { class: 'card glass' }, h('h2', {}, 'גיבוי'),
-      h('p', {}, last ? `גיבוי אחרון: ${dayName(isoOf(new Date(last)))}` : 'עוד לא נעשה גיבוי. הכול שמור רק בטלפון הזה.'),
-      h('button', { class: 'btn primary', onclick: downloadBackup }, 'שמירת גיבוי לקובץ'),
-      canShareFile() ? h('button', { class: 'btn', onclick: shareBackup }, 'שליחת הגיבוי (וואטסאפ, מייל)') : null,
-      h('p', {}, 'בקובץ יש את כל השמות והסכומים. שלח אותו רק לעצמך או למשפחה.'),
-      h('div', { class: 'btn file' }, 'שחזור מקובץ', restore),
-      h('button', { class: 'btn', onclick: openCopies }, 'עותקים אוטומטיים'),
-      h('p', {}, 'הטלפון שומר לבד עותק מכל יום, 14 ימים אחורה.'),
-      read(KEY_OLD) ? h('button', { class: 'btn plain', onclick: undoRestore }, 'חזרה למה שהיה לפני השחזור') : null),
+      h('p', {}, last ? `גיבוי אחרון: ${dayName(isoOf(new Date(last)))}` : 'עוד לא נעשה גיבוי. המשמרות שמורות בטלפון הזה.'),
+      menuRow('שמירת גיבוי לקובץ', 'קובץ עם כל השמות והסכומים, לשמור אצלך', downloadBackup),
+      canShareFile() ? menuRow('שליחת הגיבוי', 'בוואטסאפ או במייל. שלח רק לעצמך או למשפחה', shareBackup) : null,
+      menuRow('עותקים אוטומטיים', 'הטלפון שומר לבד עותק מכל יום, 14 ימים אחורה', openCopies),
+      h('div', { class: 'btn file' }, 'שחזור מקובץ', restore), h('p', {}, 'מחזיר את המשמרות מקובץ גיבוי ששמרת.'),
+      read(KEY_OLD) ? menuRow('ביטול השחזור', 'חזרה למה שהיה לפני השחזור האחרון', undoRestore) : null),
+    h('section', { class: 'card glass' }, h('h2', {}, 'מקומות עבודה'), menuRow('עריכת המקומות', 'להוסיף מקום, או לשנות שם וכתובת', () => go('places'))),
     h('section', { class: 'card glass' }, h('h2', {}, 'סיסמה'),
       h('button', { class: 'item', role: 'switch', 'aria-checked': String(always), onclick: () => { write(KEY_ALWAYS, always ? null : '1'); draw(true); } },
         h('span', {}, 'לבקש סיסמה בכל כניסה', h('small', {}, always ? 'פועל' : 'כבוי. הטלפון זוכר את הסיסמה')), h('i', { class: 'switch' })),
-      h('button', { class: 'btn', onclick: changePass }, 'שינוי הסיסמה')),
+      menuRow('שינוי הסיסמה', 'הסיסמה שפותחת את יומית בטלפון הזה', changePass)),
     h('section', { class: 'card glass' }, h('h2', {}, 'התקנה במסך הבית'),
-      installEvent && !standalone() ? h('button', { class: 'btn primary', onclick: install }, 'התקנת האפליקציה') : null,
-      h('button', { class: 'btn', onclick: () => openGuide() }, 'איך להתקין')),
-    h('section', { class: 'card glass' }, h('h2', {}, 'המשמרות מדצמבר'), h('p', {}, 'אם חסרות משמרות מההתחלה, אפשר להחזיר אותן עם הקוד שבסוף הקישור.'), h('button', { class: 'btn', onclick: openCode }, 'להחזיר עם קוד')),
+      installEvent && !standalone() ? menuRow('התקנת האפליקציה', 'מוסיף את יומית למסך הבית', install) : null,
+      menuRow('איך להתקין', 'הסבר קצר, צעד אחרי צעד', () => openGuide())),
+    h('section', { class: 'card glass' }, h('h2', {}, 'המשמרות מדצמבר'), menuRow('להחזיר עם קוד', 'אם חסרות משמרות מההתחלה: הקוד נמצא בסוף הקישור', openCode)),
     h('p', { class: 'version' }, `יומית, גרסה ${VERSION}. ${teamOn() ? 'שעות ושכר עוברים לשרת רק אחרי אישור.' : 'המידע נשמר רק בטלפון.'}`), accountCard()];
 }
 
@@ -595,7 +584,7 @@ function openShift(shift, unsaved, start = {}) {
       for (const r of again) { const copy = { ...r, id: uid(), rate: worker(r.workerId).rate }; draft.rows.push(copy); rows.append(rowBox(copy)); }
       drawAdders();
     } }, `כמו בפעם הקודמת: ${again.map((r) => workerName(r.workerId)).join(', ')}`)] : []),...state.workers.filter((w) => !w.gone && !used.has(w.id)).map((w) => h('button', { onclick: () => add(w) }, `+ ${w.name}`)),
-      h('button', { onclick: () => openWorker(null, add) }, '+ עובד חדש'));
+      ...notOnPhone().map((p) => h('button', { onclick: () => openRate(p, add) }, `+ ${p.name}`)));
   }
   function drawChecks() {
     checks.replaceChildren(...draft.checks.map((c) => h('div', { class: 'check' }, h('span', { class: 'tag' }, 'לבדוק'), h('p', {}, c.text),
@@ -632,7 +621,8 @@ function openShift(shift, unsaved, start = {}) {
   }
   drawPlaces(); drawAdders(); drawChecks(); rows.append(...draft.rows.map(rowBox)); count();
   box.append(checks, h('label', { for: 'f-date' }, 'תאריך'), date, h('div', { class: 'label' }, 'מקום'), places,
-    h('div', { class: 'label' }, 'מי עבד וכמה שעות'), rows, h('div', { class: 'label' }, 'הוספת עובד'), adders,
+    h('div', { class: 'label' }, 'מי עבד וכמה שעות'), rows, h('div', { class: 'label' }, 'הוספת עובד למשמרת'), adders,
+    teamOn() ? h('p', { class: 'hint' }, `חסר מישהו? עובד חדש מוסיפים במקום אחד: סידור עבודה, למטה, ${myRole() === 'dev' ? 'כניסת המתכנת' : 'ניהול'}.`) : null,
     h('label', { for: 'f-tip' }, 'טיפ של היום (₪)'), tip,
     isNew ? null : h('button', { class: 'btn danger', onclick: remove }, 'מחיקת המשמרת'),
     h('div', { class: 'foot' }, h('div', { class: 'top' }, split, total), error,
@@ -651,29 +641,25 @@ function resumeDraft() {
 }
 
 /* ---------- workers and places ---------- */
-function openWorker(w, then) {
+/* Only for a worker that is on this phone and not on the server. Everyone else is in "כל המשתמשים", and a new one is added in openAdd (team.js). */
+function openWorker(w) {
   const name = h('input', { type: 'text', id: 'f-name', maxlength: '60', autocomplete: 'off' }), rate = h('input', { type: 'text', inputmode: 'decimal', id: 'f-rate', autocomplete: 'off' });
   const error = h('p', { class: 'error', role: 'alert' });
-  name.value = w?.name || ''; rate.value = w?.rate ?? RATE;
+  name.value = w.name; rate.value = w.rate;
   const store = () => {
     const n = tidy(name.value), r = typed(rate.value);
     if (!readable(n)) { error.textContent = 'צריך לכתוב שם.'; return; }
     if (state.workers.some((x) => !x.gone && x !== w && x.name === n)) { error.textContent = 'כבר יש עובד בשם הזה.'; return; }
-    if (r === null || !(r <= 9999)) { error.textContent = 'השכר לשעה לא נכון. כתוב מספר, למשל 45.'; return; }
-    const item = w || { id: uid(), gone: false };
-    item.name = n; item.rate = r;
-    if (!w) state.workers.push(item);
-    save(); win.close(); draw(true); then?.(item); if (!then) toast('נשמר');
+    if (r === null || !(r <= 9999)) { error.textContent = WAGE_BAD; return; }
+    w.name = n; w.rate = r; save(); win.close(); draw(true); toast('נשמר');
   };
   const remove = async () => {
-    const used = state.shifts.some((s) => s.rows.some((r) => r.workerId === w.id));
-    if (!await ask(`למחוק את ${w.name}?`, used ? 'המשמרות שכבר נרשמו והסכומים שלהן יישארו. השם רק לא יופיע במשמרות חדשות.' : 'העובד יימחק מהרשימה.', 'כן, למחוק', true)) return;
-    if (used) w.gone = true; else state.workers = state.workers.filter((x) => x !== w);
-    save(); win.close(); draw(true); toast('נמחק');
+    if (!await ask(`להוריד את ${w.name} מהרשימה?`, 'המשמרות שכבר נרשמו והסכומים שלהן יישארו. השם רק לא יופיע במשמרות חדשות.', 'כן, להוריד', true)) return;
+    w.gone = true; save(); win.close(); draw(true); toast('ירד מהרשימה');
   };
-  const win = sheet(w ? 'עריכת עובד' : 'עובד חדש', h('div', {}, h('label', { for: 'f-name' }, 'שם'), name, h('label', { for: 'f-rate' }, 'שכר לשעה (₪)'), rate,
-    w ? h('p', {}, 'שכר חדש ישפיע על משמרות חדשות. במשמרת שכבר נרשמה משנים את השכר בתוך המשמרת.') : null, error,
-    h('button', { class: 'btn primary', onclick: store }, 'שמירה'), w ? h('button', { class: 'btn danger', onclick: remove }, 'מחיקה') : null,
+  const win = sheet('עריכת עובד', h('div', {}, h('label', { for: 'f-name' }, 'שם'), name, h('label', { for: 'f-rate' }, 'שכר לשעה (₪)'), rate,
+    h('p', {}, 'שכר חדש ישפיע על משמרות חדשות. במשמרת שכבר נרשמה משנים את השכר בתוך המשמרת.'), error,
+    h('button', { class: 'btn primary', onclick: store }, 'שמירה'), h('button', { class: 'btn danger', onclick: remove }, 'להוריד מהרשימה'),
     h('button', { class: 'btn plain', onclick: () => win.close() }, 'ביטול')));
 }
 function openPlace(p, then) {

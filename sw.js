@@ -1,6 +1,6 @@
 /* Makes the app open without internet. Raise the number with every new version. */
-const CACHE = 'yomit-1';
-const FILES = ['./', 'style.css', 'app.js', 'manifest.webmanifest', 'start.json', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'yomit-2';
+const FILES = ['./', 'style.css', 'app.js', 'manifest.webmanifest', 'start.json', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-android-192.png', 'icon-android-512.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });

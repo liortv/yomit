@@ -1,7 +1,8 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 1;
+const VERSION = 2;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
+const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const RATE = 45;
 const MONTHS = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני', 'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר'];
 const DAYS = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
@@ -10,7 +11,7 @@ const ICONS = {
   days: 'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM3 10h18M8 3v4M16 3v4',
   sum: 'M4 20V10M10 20V4M16 20v-7M22 20H2',
   team: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21c0-4 3-6 7-6s7 2 7 6M17 4a4 4 0 0 1 0 7M18 15c3 .6 4 3 4 6',
-  more: 'M4 7h9M19 7h1M4 17h1M11 17h9M16 4v6M8 14v6',
+  more: 'M4 7h9M19 7h1M4 17h1M11 17h9M16 4v6M8 14v6', phone: 'M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM12 7v7M9 11.500l3 3 3-3',
   pin: 'M12 21s7-6 7-12a7 7 0 0 0-14 0c0 6 7 12 7 12zM12 11.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z',
   plus: 'M12 5v14M5 12h14', trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
   right: 'M9 5l7 7-7 7', left: 'M15 5l-7 7 7 7', edit: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3', bell: 'M12 4l9 16H3zM12 10v4M12 17v.01',
@@ -43,7 +44,13 @@ const dateOf = (iso) => { const [y, m, d] = iso.split('-').map(Number); return n
 const goodDate = (s) => typeof s === 'string' && /^20\d\d-\d\d-\d\d$/.test(s) && isoOf(dateOf(s)) === s;
 const dayName = (iso) => { const d = dateOf(iso); return `יום ${DAYS[d.getDay()]}, ${d.getDate()} ב${MONTHS[d.getMonth()]}`.replace('יום שבת', 'שבת'); };
 const monthName = (m) => `${MONTHS[+m.slice(5) - 1]} ${m.slice(0, 4)}`;
-const moveMonth = (m, by) => isoOf(new Date(+m.slice(0, 4), +m.slice(5) - 1 + by, 1)).slice(0, 7);
+function moveMonth(m, by) {
+  const to = isoOf(new Date(+m.slice(0, 4), +m.slice(5) - 1 + by, 1)).slice(0, 7);
+  return to < '2020-01' || to > '2099-12' ? m : to;
+}
+/* Text that people type: no invisible or direction-changing characters, no endless spaces, no half emoji at the end. */
+const tidy = (v, max = 60) => (typeof v === 'string' ? [...v.slice(0, 2000).replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, '').trim()].slice(0, max).join('') : '');
+const readable = (s) => /[\p{L}\p{N}]/u.test(s);
 
 /* Money is counted in whole agorot, so sums never drift. */
 const pay = (min, rate) => Math.round(min * Math.round(rate * 100) / 60);
@@ -58,9 +65,10 @@ function hoursInWords(min) {
   if (hr === 2) return `שעתיים${part}`;
   return `${NUMBERS[hr] || hr}${part} שעות`;
 }
-/* A number that was typed: "45", "45.5", "45,5". An empty field is null and nonsense is NaN. */
+/* A number that was typed: "45", "45.5", "45,5", "1,200", "₪800". An empty field is null and nonsense is NaN. */
 function typed(text) {
-  const t = String(text).trim().replace(',', '.');
+  let t = String(text).replace(/[\s₪\p{Cf}]/gu, '');
+  t = /^\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '') : t.replace(',', '.');
   if (!t) return null;
   return /^\d{1,6}(\.\d{1,2})?$/.test(t) ? Number(t) : NaN;
 }
@@ -78,14 +86,16 @@ function toast(text) {
 /* Rebuilds everything field by field, so a damaged or foreign file can't break the app. */
 function clean(raw) {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.shifts) || !Array.isArray(raw.workers) || !Array.isArray(raw.places)) return null;
-  const text = (v, max = 60) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
-  const id = (v) => (typeof v === 'string' && /^[\w-]{1,40}$/.test(v) ? v : uid());
+  const text = tidy, seen = new Set();
+  /* Two things with the same id would be changed together, so the second one gets a new id. */
+  const id = (v) => { const ok = typeof v === 'string' && /^[\w-]{1,40}$/.test(v) && !seen.has(v) ? v : uid(); seen.add(ok); return ok; };
   const num = (v, max, or) => (typeof v === 'number' && v >= 0 && v <= max ? v : or);
   const checks = (list) => (Array.isArray(list) ? list : []).filter((c) => c && text(c.text)).map((c) => ({ id: id(c.id), kind: text(c.kind, 10), row: typeof c.row === 'string' ? c.row : null, text: text(c.text, 300) }));
   const obj = (list) => list.filter((x) => x && typeof x === 'object');
   const places = obj(raw.places).map((p) => ({ id: id(p.id), name: text(p.name) || 'בלי שם', note: text(p.note, 120), gone: p.gone === true, checks: checks(p.checks) }));
   const workers = obj(raw.workers).map((w) => ({ id: id(w.id), name: text(w.name) || 'בלי שם', rate: num(w.rate, 9999, RATE), gone: w.gone === true }));
-  const has = (list, v) => (list.some((x) => x.id === v) ? v : null);
+  const known = new Map([places, workers].map((list) => [list, new Set(list.map((x) => x.id))]));
+  const has = (list, v) => (known.get(list).has(v) ? v : null);
   const shifts = obj(raw.shifts).filter((s) => goodDate(s.date)).map((s) => ({
     id: id(s.id), date: s.date, placeId: has(places, s.placeId), tip: num(s.tip, 999999, null), checks: checks(s.checks),
     rows: obj(Array.isArray(s.rows) ? s.rows : []).map((r) => ({ id: id(r.id), workerId: has(workers, r.workerId), min: Math.round(num(r.min, 1440, 0)), rate: num(r.rate, 9999, RATE) })),
@@ -108,6 +118,7 @@ function save() {
   catch { toast('לא הצלחתי לשמור בטלפון. עשה גיבוי לקובץ עכשיו.'); return false; }
 }
 const read = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+const write = (key, value) => { try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); return true; } catch { return false; } };
 
 const worker = (id) => state.workers.find((w) => w.id === id);
 const place = (id) => state.places.find((p) => p.id === id);
@@ -142,21 +153,57 @@ function approve(check) {
   owner.checks = owner.checks.filter((c) => c.id !== check.id);
 }
 
+/* ---------- the back button of the phone ---------- */
+/* Every screen or window that is open is a layer, and has one step in the browser's history. Back closes the top one. */
+const layers = [];
+let depth = Number(history.state?.y) || 0, moving = 0;
+history.scrollRestoration = 'manual';
+/* Runs after everything that happens in one click, so closing one window and opening another changes nothing. */
+let syncTimer;
+function sync() { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 0); }
+function syncNow() {
+  if (moving) return;
+  while (depth < layers.length) { depth++; history.pushState({ y: depth }, ''); }
+  if (depth > layers.length) {
+    moving = setTimeout(() => { moving = 0; depth = Number(history.state?.y) || 0; }, 1000);
+    history.go(layers.length - depth);
+  }
+}
+window.addEventListener('popstate', (e) => {
+  const to = Number(e.state?.y) || 0;
+  if (moving) { clearTimeout(moving); moving = 0; depth = to; sync(); return; }
+  const steps = Math.min(depth - to, layers.length);
+  depth = to;
+  for (let i = 0; i < steps; i++) { const before = layers.length; layers.at(-1).back(); if (layers.length >= before) break; }
+  sync();
+});
+const dropLayer = (layer) => { const i = layers.indexOf(layer); if (i >= 0) layers.splice(i, 1); sync(); };
+
 /* ---------- windows ---------- */
 function sheet(title, body, canClose) {
   const head = h('h1', { tabindex: '-1', autofocus: true }, title);
-  const el = h('dialog', {}, head, body);
+  const el = h('dialog', { closedby: 'none' }, head, body);
   const close = () => {
+    dropLayer(layer);
     if (el.classList.contains('closing')) return;
     document.body.append($('toast'));
     el.classList.add('closing');
     setTimeout(() => { el.close(); el.remove(); }, 190);
   };
-  const tryClose = async () => { if (!canClose || await canClose()) close(); };
+  const tryClose = () => {
+    const ok = canClose ? canClose() : true;
+    if (ok === true) close(); else Promise.resolve(ok).then((yes) => yes && close());
+  };
+  const layer = { back: tryClose };
   el.addEventListener('cancel', (e) => { if (e.target === el) { e.preventDefault(); tryClose(); } });
-  el.addEventListener('close', () => { if (el.contains($('toast'))) document.body.append($('toast')); el.remove(); });
+  el.addEventListener('close', () => { if (el.contains($('toast'))) document.body.append($('toast')); dropLayer(layer); el.remove(); });
   el.addEventListener('click', (e) => { if (e.target === el && e.clientY < el.getBoundingClientRect().top) tryClose(); });
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); tryClose(); }
+    if (e.key === 'Enter' && e.target.matches('input:not([type=file])')) { e.preventDefault(); e.target.blur(); }
+  });
   document.body.append(el); el.showModal(); head.focus();
+  layers.push(layer); sync();
   return { el, close, tryClose };
 }
 function ask(title, text, yes, danger) {
@@ -168,20 +215,65 @@ function ask(title, text, yes, danger) {
 }
 
 /* ---------- screens ---------- */
-const TABS = [['days', 'ימים'], ['sum', 'חודש'], ['team', 'עובדים'], ['more', 'עוד']];
-let tab = 'days', month = today().slice(0, 7), installEvent = null;
+const TITLES = { home: 'יומית', days: 'כל המשמרות', sum: 'סיכום חודשי', team: 'עובדים', places: 'מקומות עבודה', more: 'הגדרות' };
+let tab = 'home', month = today().slice(0, 7), installEvent = null;
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const inMonth = () => state.shifts.filter((s) => s.date.startsWith(month));
 
 function draw(still) {
   const main = $('main');
   main.className = still ? 'still' : '';
-  main.replaceChildren(...{ days: daysScreen, sum: sumScreen, team: teamScreen, more: moreScreen }[tab]().filter(Boolean));
-  $('title').textContent = { days: 'יומית', sum: 'סיכום חודשי', team: 'עובדים ומקומות', more: 'גיבוי והגדרות' }[tab];
-  const at = TABS.findIndex(([id]) => id === tab);
-  $('nav').style.setProperty('--at', at);
-  [...$('nav').children].forEach((b, i) => (i === at ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
+  main.replaceChildren(...{ home: homeScreen, days: daysScreen, sum: sumScreen, team: teamScreen, places: placesScreen, more: moreScreen }[tab]().filter(Boolean));
+  document.querySelector('header').replaceChildren(tab === 'home' ? h('img', { src: 'icon-192.png', alt: '', width: '42', height: '42' })
+    : h('button', { class: 'back', onclick: () => go('home') }, icon('right'), 'חזרה'), h('h1', { id: 'title' }, TITLES[tab]));
 }
-function go(to) { tab = to; draw(); window.scrollTo(0, 0); }
+function go(to) {
+  const at = layers.findIndex((l) => l.screen);
+  if (to === 'home') { if (at >= 0) layers.splice(at, 1); } else if (at < 0) layers.unshift({ screen: true, back: () => go('home') });
+  tab = to; draw(); window.scrollTo(0, 0); sync();
+}
+
+/* ---------- home ---------- */
+const people = (shifts) => { const rows = shifts.flatMap((s) => s.rows); return new Set(rows.filter((r) => r.workerId).map((r) => r.workerId)).size + rows.filter((r) => !r.workerId).length; };
+const stat = (name, value) => h('div', {}, h('span', {}, name), h('b', {}, value));
+function homeScreen() {
+  const now = today(), hour = new Date().getHours();
+  const day = state.shifts.filter((s) => s.date === now), t = sums(day);
+  const sofar = state.shifts.filter((s) => s.date.startsWith(now.slice(0, 7)) && s.date <= now), m = sums(sofar);
+  const show = (to) => () => { month = now.slice(0, 7); go(to); };
+  const tile = (name, sub, pic, open, cls = '') => h('button', { class: `tile glass ${cls}`, onclick: open }, icon(pic), h('span', {}, h('strong', {}, name), h('small', {}, sub)));
+  return [
+    h('section', { class: 'hello' }, h('h2', {}, hour < 5 ? 'לילה טוב' : hour < 12 ? 'בוקר טוב' : hour < 18 ? 'צהריים טובים' : 'ערב טוב'), h('p', {}, dayName(now))),
+    installBanner(),
+    h('button', { class: 'sum-card glass', onclick: () => (day.length === 1 ? openShift(day[0]) : show('days')()) },
+      h('span', { class: 'sum-name' }, 'היום'),
+      day.length ? h('span', { class: 'split' }, stat('עבדו', String(people(day))), stat('שעות', clock(t.min)), stat('הרווחנו', money(t.all))) : h('span', { class: 'none' }, 'עוד לא נרשמה משמרת היום')),
+    h('button', { class: 'sum-card glass', onclick: show('sum') },
+      h('span', { class: 'sum-name' }, `${MONTHS[+now.slice(5, 7) - 1]} עד עכשיו`), h('strong', {}, money(m.all)),
+      h('span', { class: 'split' }, stat('שעות', clock(m.min)), stat('עבודה', money(m.wages)), stat('טיפים', money(m.tips)))),
+    h('div', { class: 'tiles' },
+      tile('הוספת משמרת', 'לרשום מי עבד, כמה שעות וכמה טיפ', 'plus', () => { month = now.slice(0, 7); openShift(null); }, 'wide main'),
+      tile('משמרות','לראות ולתקן ימים קודמים', 'days', show('days')),
+      tile('סיכום חודשי', 'כמה כל עובד הרוויח בחודש', 'sum', show('sum')),
+      tile('עובדים', 'שמות ושכר לשעה', 'team', show('team')),
+      tile('מקומות', 'איפה עובדים', 'pin', show('places')),
+      tile('הגדרות', 'גיבוי, סיסמה והתקנה בטלפון', 'more', show('more'), 'wide')),
+    checksBanner(), backupBanner()];
+}
+/* Chrome tells us when the app can be installed. The iPhone never does, so there we explain how. */
+function installBanner() {
+  if (standalone() || Date.now() - (Number(read(KEY_LATER)) || 0) < 7 * 864e5 || !(installEvent || apple)) return null;
+  return h('section', { class: 'card glass alert install' }, h('div', { class: 'top' }, icon('phone'), h('span', {}, h('b', {}, 'להתקין את יומית בטלפון?'), h('small', {}, 'יהיה לה אייקון במסך הבית, כמו כל אפליקציה'))),
+    h('div', { class: 'pair' }, h('button', { class: 'btn primary', onclick: install }, 'התקנה'), h('button', { class: 'btn', onclick: () => { write(KEY_LATER, String(Date.now())); draw(true); } }, 'לא עכשיו')));
+}
+async function install() {
+  if (!installEvent) { const win = sheet('התקנה במסך הבית', h('div', {}, installSteps(), h('button', { class: 'btn primary', onclick: () => win.close() }, 'הבנתי'))); return; }
+  const e = installEvent; installEvent = null;
+  try { await e.prompt(); const { outcome } = await e.userChoice; if (outcome !== 'accepted') write(KEY_LATER, String(Date.now())); } catch { toast('ההתקנה לא נפתחה. אפשר להתקין מהתפריט של כרום.'); }
+  draw(true);
+}
+const installSteps = () => h('ol', { class: 'steps' }, ...(apple ? ['פתח את הקישור בספארי', 'לחץ על כפתור השיתוף', 'בחר "הוסף למסך הבית"'] : ['פתח את הקישור בכרום', 'לחץ על שלוש הנקודות למעלה', 'בחר "הוספה למסך הבית" או "התקנת האפליקציה"']).map((t) => h('li', {}, t)));
 
 const monthBar = () => h('div', { class: 'month glass' },
   h('button', { 'aria-label': 'החודש הקודם', onclick: () => { month = moveMonth(month, -1); draw(); } }, icon('right')),
@@ -201,7 +293,7 @@ function checksBanner() {
 function backupBanner() {
   if (!state.shifts.length) return null;
   const last = Number(read(KEY_BACKUP)) || 0;
-  if (!last) { try { localStorage.setItem(KEY_BACKUP, Date.now() - 7 * 864e5); } catch { /* fine */ } return null; }
+  if (!last) { write(KEY_BACKUP, String(Date.now() - 7 * 864e5)); return null; }
   return Date.now() - last > 14 * 864e5 ? h('button', { class: 'card glass', onclick: () => go('more') }, icon('more'), h('span', {}, h('b', {}, 'כדאי לעשות גיבוי'), h('small', {}, 'כדי שלא יאבד כלום'))) : null;
 }
 function dayCard(date, shifts) {
@@ -219,7 +311,7 @@ function dayCard(date, shifts) {
 function daysScreen() {
   const list = inMonth(), byDate = new Map();
   for (const s of [...list].sort((a, b) => b.date.localeCompare(a.date))) byDate.set(s.date, [...(byDate.get(s.date) || []), s]);
-  return [monthBar(), checksBanner(), backupBanner(), list.length ? hero(sums(list)) : null,
+  return [monthBar(), checksBanner(),
     ...[...byDate].map(([d, s]) => dayCard(d, s)),
     list.length ? null : h('section', { class: 'empty glass' }, h('h2', {}, 'אין משמרות בחודש הזה'), h('p', {}, 'לחץ על "משמרת חדשה" כדי להוסיף.')),
     h('button', { class: 'add', onclick: () => openShift(null) }, icon('plus'), 'משמרת חדשה')];
@@ -236,62 +328,71 @@ function sumScreen() {
       [...t.places].sort((a, b) => b[1] - a[1]).map(([id, sum]) => line(placeName(id), '', money(sum)))),
     checksBanner()];
 }
+const item = (title, sub, open, tag) => h('button', { class: 'item', onclick: open }, h('span', {}, title, ' ', tag ? h('i', { class: 'tag' }, 'לבדוק') : null, h('small', {}, sub)), icon('edit'));
 function teamScreen() {
-  const item = (title, sub, open, tag) => h('button', { class: 'item', onclick: open }, h('span', {}, title, ' ', tag ? h('i', { class: 'tag' }, 'לבדוק') : null, h('small', {}, sub)), icon('edit'));
-  const workers = state.workers.filter((w) => !w.gone), places = state.places.filter((p) => !p.gone);
-  return [
-    h('section', { class: 'card glass' }, h('h2', {}, 'עובדים'), workers.length ? null : h('p', {}, 'עוד אין עובדים.'),
-      workers.map((w) => item(w.name, `${money(Math.round(w.rate * 100))} לשעה`, () => openWorker(w))),
-      h('button', { class: 'btn primary', onclick: () => openWorker(null) }, 'עובד חדש')),
-    h('section', { class: 'card glass' }, h('h2', {}, 'מקומות עבודה'), places.length ? null : h('p', {}, 'עוד אין מקומות.'),
-      places.map((p) => item(p.name, p.note, () => openPlace(p), p.checks.length)),
-      h('button', { class: 'btn primary', onclick: () => openPlace(null) }, 'מקום חדש'))];
+  const list = state.workers.filter((w) => !w.gone);
+  return [h('section', { class: 'card glass' }, h('p', {}, list.length ? 'לחץ על שם כדי לשנות שכר או למחוק.' : 'עוד אין עובדים.'),
+    list.map((w) => item(w.name, `${money(Math.round(w.rate * 100))} לשעה`, () => openWorker(w)))),
+  h('button', { class: 'btn primary big', onclick: () => openWorker(null) }, '+ עובד חדש')];
+}
+function placesScreen() {
+  const list = state.places.filter((p) => !p.gone);
+  return [h('section', { class: 'card glass' }, h('p', {}, list.length ? 'לחץ על מקום כדי לשנות או למחוק.' : 'עוד אין מקומות.'),
+    list.map((p) => item(p.name, p.note, () => openPlace(p), p.checks.length))),
+  h('button', { class: 'btn primary big', onclick: () => openPlace(null) }, '+ מקום חדש')];
 }
 function moreScreen() {
   const last = Number(read('yomit.backup.real')) || 0;
-  const restore = h('input', { type: 'file', accept: '.json,.txt,application/json,text/plain', 'aria-label': 'שחזור מקובץ', onchange: (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) restoreFile(f); } });
-  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-  const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  /* Android phones don't always know that a backup is JSON, so files of an unknown kind can be picked too. */
+  const restore = h('input', { type: 'file', accept: '.json,.txt,application/json,text/plain,application/octet-stream', 'aria-label': 'שחזור מקובץ', onchange: (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) restoreFile(f); } });
+  const always = read(KEY_ALWAYS) === '1';
   return [
     h('section', { class: 'card glass' }, h('h2', {}, 'גיבוי'),
       h('p', {}, last ? `גיבוי אחרון: ${dayName(isoOf(new Date(last)))}` : 'עוד לא נעשה גיבוי. הכול שמור רק בטלפון הזה.'),
       h('button', { class: 'btn primary', onclick: downloadBackup }, 'שמירת גיבוי לקובץ'),
       canShareFile() ? h('button', { class: 'btn', onclick: shareBackup }, 'שליחת הגיבוי (וואטסאפ, מייל)') : null,
+      h('p', {}, 'בקובץ יש את כל השמות והסכומים. שלח אותו רק לעצמך או למשפחה.'),
       h('div', { class: 'btn file' }, 'שחזור מקובץ', restore),
       read(KEY_OLD) ? h('button', { class: 'btn plain', onclick: undoRestore }, 'חזרה למה שהיה לפני השחזור') : null),
-    standalone ? null : h('section', { class: 'card glass' }, h('h2', {}, 'התקנה במסך הבית'),
-      installEvent ? h('button', { class: 'btn primary', onclick: async () => { const e = installEvent; installEvent = null; await e.prompt(); draw(true); } }, 'התקן אפליקציה')
-        : h('ol', { class: 'steps' }, ...(apple ? ['פתח את הקישור בספארי', 'לחץ על כפתור השיתוף', 'בחר "הוסף למסך הבית"'] : ['פתח את הקישור בכרום', 'לחץ על שלוש הנקודות למעלה', 'בחר "הוספה למסך הבית" או "התקנת האפליקציה"']).map((t) => h('li', {}, t)))),
+    h('section', { class: 'card glass' }, h('h2', {}, 'סיסמה'),
+      h('button', { class: 'item', role: 'switch', 'aria-checked': String(always), onclick: () => { write(KEY_ALWAYS, always ? null : '1'); draw(true); } },
+        h('span', {}, 'לבקש סיסמה בכל כניסה', h('small', {}, always ? 'פועל' : 'כבוי. הטלפון זוכר את הסיסמה')), h('i', { class: 'switch' })),
+      h('button', { class: 'btn', onclick: changePass }, 'שינוי הסיסמה')),
+    standalone() ? null : h('section', { class: 'card glass' }, h('h2', {}, 'התקנה במסך הבית'),
+      installEvent ? h('button', { class: 'btn primary', onclick: install }, 'התקנת האפליקציה') : installSteps()),
     state.shifts.length ? null : h('section', { class: 'card glass' }, h('h2', {}, 'קוד פתיחה'), h('p', {}, 'טוען את הנתונים שהוכנו מראש.'), h('button', { class: 'btn', onclick: openCode }, 'הקלדת קוד')),
     h('p', { class: 'version' }, `יומית, גרסה ${VERSION}. המידע נשמר רק בטלפון.`)];
 }
 
 /* ---------- editing a shift ---------- */
-function openShift(shift) {
+/* What is being typed is kept too, so nothing is lost if the phone closes the app in the middle. */
+function openShift(shift, unsaved) {
   const isNew = !shift;
   const lastShift = [...state.shifts].sort((a, b) => b.date.localeCompare(a.date))[0];
   const livePlaces = () => state.places.filter((p) => !p.gone);
-  const draft = shift ? structuredClone(shift) : {
+  const draft = unsaved || (shift ? JSON.parse(JSON.stringify(shift)) : {
     id: uid(), date: today().startsWith(month) ? today() : `${month}-01`, tip: null, rows: [], checks: [],
     placeId: place(lastShift?.placeId)?.gone === false ? lastShift.placeId : livePlaces()[0]?.id || null,
-  };
-  const before = JSON.stringify(draft);
+  });
+  const before = unsaved ? JSON.stringify(shift) : JSON.stringify(draft);
+  const dirty = () => JSON.stringify(draft) !== before;
+  const keep = () => write(KEY_DRAFT, dirty() ? JSON.stringify({ id: shift?.id || null, draft }) : null);
   const box = h('div', {}), places = h('div', { class: 'chips' }), rows = h('div', {}), adders = h('div', { class: 'chips' }), checks = h('div', {});
   const total = h('strong', {}), split = h('span', {}), error = h('p', { class: 'error', role: 'alert' });
-  const date = h('input', { type: 'date', id: 'f-date', min: '2020-01-01', max: '2099-12-31', onchange: () => { draft.date = date.value; } });
+  const date = h('input', { type: 'date', id: 'f-date', min: '2020-01-01', max: '2099-12-31', onchange: () => { draft.date = date.value; keep(); } });
   date.value = draft.date;
   const tip = h('input', { type: 'text', inputmode: 'decimal', id: 'f-tip', placeholder: 'כמה טיפ היה?', autocomplete: 'off', oninput: () => { draft.tip = typed(tip.value); count(); } });
   tip.value = draft.tip === null ? '' : draft.tip;
 
   function count() {
-    error.textContent = '';
+    error.textContent = ''; keep();
     const t = sums([{ ...draft, tip: draft.tip || 0, rows: draft.rows.map((r) => ({ ...r, rate: r.rate || 0 })) }]);
     total.textContent = money(t.all); split.textContent = `עבודה ${money(t.wages)}, טיפ ${money(t.tips)}`;
   }
   function drawPlaces() {
     const list = state.places.filter((p) => !p.gone || p.id === draft.placeId);
-    places.replaceChildren(...list.map((p) => h('button', { 'aria-pressed': String(p.id === draft.placeId), onclick: () => { draft.placeId = p.id; drawPlaces(); } }, p.name)),
-      h('button', { onclick: () => openPlace(null, (p) => { draft.placeId = p.id; drawPlaces(); }) }, '+ מקום חדש'));
+    places.replaceChildren(...list.map((p) => h('button', { 'aria-pressed': String(p.id === draft.placeId), onclick: () => { draft.placeId = p.id; drawPlaces(); keep(); } }, p.name)),
+      h('button', { onclick: () => openPlace(null, (p) => { draft.placeId = p.id; drawPlaces(); keep(); }) }, '+ מקום חדש'));
   }
   function rowBox(r) {
     const words = h('p', { class: 'words' }), out = h('output', {});
@@ -327,12 +428,17 @@ function openShift(shift) {
   }
   function drawAdders() {
     const used = new Set(draft.rows.map((r) => r.workerId));
-    adders.replaceChildren(...state.workers.filter((w) => !w.gone && !used.has(w.id)).map((w) => h('button', { onclick: () => add(w) }, `+ ${w.name}`)),
+    /* The quickest way: the same people and hours as last time. */
+    const again = isNew && !draft.rows.length ? (lastShift?.rows || []).filter((r) => worker(r.workerId)?.gone === false) : [];
+    adders.replaceChildren(...(again.length ? [h('button', { class: 'again', onclick: () => {
+      for (const r of again) { const copy = { ...r, id: uid(), rate: worker(r.workerId).rate }; draft.rows.push(copy); rows.append(rowBox(copy)); }
+      drawAdders();
+    } }, `כמו בפעם הקודמת: ${again.map((r) => workerName(r.workerId)).join(', ')}`)] : []),...state.workers.filter((w) => !w.gone && !used.has(w.id)).map((w) => h('button', { onclick: () => add(w) }, `+ ${w.name}`)),
       h('button', { onclick: () => openWorker(null, add) }, '+ עובד חדש'));
   }
   function drawChecks() {
     checks.replaceChildren(...draft.checks.map((c) => h('div', { class: 'check' }, h('span', { class: 'tag' }, 'לבדוק'), h('p', {}, c.text),
-      h('button', { class: 'btn', onclick: () => { draft.checks = draft.checks.filter((x) => x !== c); drawChecks(); } }, 'בדקתי, זה נכון'))));
+      h('button', { class: 'btn', onclick: () => { draft.checks = draft.checks.filter((x) => x !== c); drawChecks(); keep(); } }, 'בדקתי, זה נכון'))));
   }
   async function store() {
     const fail = (t) => { error.textContent = t; };
@@ -355,12 +461,13 @@ function openShift(shift) {
     const previous = state.shifts;
     state.shifts = isNew ? [...previous, draft] : previous.map((s) => (s.id === shift.id ? draft : s));
     if (!save()) { state.shifts = previous; return undefined; }
-    month = draft.date.slice(0, 7); win.close(); draw(true); toast('נשמר');
+    write(KEY_DRAFT, null);
+    month = draft.date.slice(0, 7); win.close(); draw(true); toast(`נשמר: ${dayName(draft.date)}`);
     return undefined;
   }
   async function remove() {
     if (!await ask('למחוק את המשמרת?', `${dayName(shift.date)}, ${placeName(shift.placeId)}. אי אפשר לבטל את זה.`, 'כן, למחוק', true)) return;
-    state.shifts = state.shifts.filter((s) => s.id !== shift.id); save(); win.close(); draw(true); toast('המשמרת נמחקה');
+    state.shifts = state.shifts.filter((s) => s.id !== shift.id); save(); write(KEY_DRAFT, null); win.close(); draw(true); toast('המשמרת נמחקה');
   }
   drawPlaces(); drawAdders(); drawChecks(); rows.append(...draft.rows.map(rowBox)); count();
   box.append(checks, h('label', { for: 'f-date' }, 'תאריך'), date, h('div', { class: 'label' }, 'מקום'), places,
@@ -371,7 +478,15 @@ function openShift(shift) {
       h('div', { class: 'pair' }, h('button', { class: 'btn primary', onclick: store }, 'שמירה'), h('button', { class: 'btn', onclick: () => win.tryClose() }, 'סגירה'))));
   /* box may hold a null text node when there is no delete button */
   [...box.childNodes].forEach((n) => n.nodeType === 3 && n.remove());
-  const win = sheet(isNew ? 'משמרת חדשה' : 'עריכת משמרת', box, () => JSON.stringify(draft) === before || ask('לצאת בלי לשמור?', 'השינויים שעשית לא יישמרו.', 'לצאת בלי לשמור', true));
+  const win = sheet(isNew ? 'משמרת חדשה' : 'עריכת משמרת', box, () => !dirty() || ask('לצאת בלי לשמור?', 'השינויים שעשית לא יישמרו.', 'לצאת בלי לשמור', true).then((yes) => { if (yes) write(KEY_DRAFT, null); return yes; }));
+}
+function resumeDraft() {
+  let kept = null;
+  try { kept = JSON.parse(read(KEY_DRAFT)); } catch { /* damaged; it is dropped below */ }
+  const shift = state.shifts.find((s) => s.id === kept?.id) || null;
+  const draft = kept?.draft && (shift || !kept.id) ? clean({ places: state.places, workers: state.workers, shifts: [kept.draft] })?.shifts[0] : null;
+  if (!draft) { write(KEY_DRAFT, null); return; }
+  openShift(shift, draft); toast('המשכנו מאיפה שעצרת. לא לשכוח לשמור.');
 }
 
 /* ---------- workers and places ---------- */
@@ -380,8 +495,8 @@ function openWorker(w, then) {
   const error = h('p', { class: 'error', role: 'alert' });
   name.value = w?.name || ''; rate.value = w?.rate ?? RATE;
   const store = () => {
-    const n = name.value.trim(), r = typed(rate.value);
-    if (!n) { error.textContent = 'צריך לכתוב שם.'; return; }
+    const n = tidy(name.value), r = typed(rate.value);
+    if (!readable(n)) { error.textContent = 'צריך לכתוב שם.'; return; }
     if (state.workers.some((x) => !x.gone && x !== w && x.name === n)) { error.textContent = 'כבר יש עובד בשם הזה.'; return; }
     if (r === null || !(r <= 9999)) { error.textContent = 'השכר לשעה לא נכון. כתוב מספר, למשל 45.'; return; }
     const item = w || { id: uid(), gone: false };
@@ -405,12 +520,12 @@ function openPlace(p, then) {
   const error = h('p', { class: 'error', role: 'alert' });
   name.value = p?.name || ''; note.value = p?.note || '';
   const store = () => {
-    const n = name.value.trim();
-    if (!n) { error.textContent = 'צריך לכתוב שם.'; return; }
+    const n = tidy(name.value), about = tidy(note.value, 120);
+    if (!readable(n)) { error.textContent = 'צריך לכתוב שם.'; return; }
     if (state.places.some((x) => !x.gone && x !== p && x.name === n)) { error.textContent = 'כבר יש מקום בשם הזה.'; return; }
     const item = p || { id: uid(), gone: false, checks: [] };
-    if (p && (p.name !== n || p.note !== note.value.trim())) item.checks = [];
-    item.name = n; item.note = note.value.trim();
+    if (p && (p.name !== n || p.note !== about)) item.checks = [];
+    item.name = n; item.note = about;
     if (!p) state.places.push(item);
     save(); win.close(); draw(true); then?.(item); if (!then) toast('נשמר');
   };
@@ -445,12 +560,12 @@ function openChecks() {
 const backupText = () => JSON.stringify({ app: 'yomit', saved: new Date().toISOString(), data: state });
 const backupFile = (ext, type) => new File([backupText()], `yomit-backup-${today()}.${ext}`, { type });
 function canShareFile() { try { return !!navigator.canShare?.({ files: [new File(['x'], 'x.txt', { type: 'text/plain' })] }); } catch { return false; } }
-function backedUp(text) { try { localStorage.setItem(KEY_BACKUP, Date.now()); localStorage.setItem('yomit.backup.real', Date.now()); } catch { /* fine */ } draw(true); toast(text); }
+function backedUp(text) { write(KEY_BACKUP, String(Date.now())); write('yomit.backup.real', String(Date.now())); draw(true); toast(text); }
 function downloadBackup() {
   const url = URL.createObjectURL(backupFile('json', 'application/json'));
   const a = h('a', { href: url, download: `yomit-backup-${today()}.json` });
   document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
-  backedUp('הגיבוי נשמר בתיקיית ההורדות');
+  backedUp(apple ? 'הגיבוי מוכן. שמור אותו ב"קבצים".' : 'הגיבוי נשמר בתיקיית ההורדות של הטלפון');
 }
 async function shareBackup() {
   try { await navigator.share({ files: [backupFile('txt', 'text/plain')] }); backedUp('הגיבוי נשלח'); }
@@ -509,7 +624,7 @@ async function useCode(code) {
   state = data;
   if (!save()) return 'לא הצלחתי לשמור בטלפון.';
   month = [...data.shifts].map((s) => s.date).sort().at(-1).slice(0, 7);
-  tab = 'days'; draw(); toast(`נטענו ${data.shifts.length} משמרות`);
+  write(KEY_DRAFT, null); go('home'); toast(`נטענו ${data.shifts.length} משמרות`);
   return '';
 }
 function openCode() {
@@ -519,7 +634,95 @@ function openCode() {
     h('button', { class: 'btn plain', onclick: () => { save(); win.close(); } }, 'להתחיל בלי קוד')));
 }
 
+/* ---------- the password ---------- */
+/* It keeps curious people out of an open phone. Only a scrambled mark of it is stored, never the password. */
+const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+async function scramble(pass, salt, rounds) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass.normalize('NFC')), 'PBKDF2', false, ['deriveBits']);
+  return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: rounds }, base, 256));
+}
+function savedPass() {
+  try { const p = JSON.parse(read(KEY_PASS)); return p && typeof p.salt === 'string' && p.rounds >= 1e5 && p.rounds <= 1e7 && /^[0-9a-f]{64}$/.test(p.mark) ? p : null; } catch { return null; }
+}
+async function setPass(pass) {
+  const salt = hex(crypto.getRandomValues(new Uint8Array(16))), rounds = 300000;
+  return write(KEY_PASS, JSON.stringify({ salt, rounds, mark: await scramble(pass, salt, rounds) })) && write(KEY_PASSOK, '1') && write(KEY_TRIES, null);
+}
+const passField = (id, label, kind) => h('input', { type: 'password', id, 'aria-label': label, placeholder: label, autocomplete: kind, maxlength: '100', autocapitalize: 'none' });
+function eye(...fields) {
+  const b = h('button', { type: 'button', class: 'btn plain', onclick: () => { const show = fields[0].type === 'password'; for (const f of fields) f.type = show ? 'text' : 'password'; b.textContent = show ? 'להסתיר את הסיסמה' : 'להראות את הסיסמה'; } }, 'להראות את הסיסמה');
+  return b;
+}
+/* The two fields where a new password is chosen, on the first screen and in the settings. */
+function newPass(button, done) {
+  const one = passField('p-one', 'סיסמה', 'new-password'), two = passField('p-two', 'אותה סיסמה שוב', 'new-password');
+  const error = h('p', { class: 'error', role: 'alert' }), ok = h('button', { class: 'btn primary', type: 'submit' }, button);
+  return h('form', { onsubmit: async (e) => {
+    e.preventDefault();
+    if ([...one.value].length < 4) { error.textContent = 'צריך לפחות 4 מספרים או אותיות.'; return; }
+    if (one.value !== two.value) { error.textContent = 'שתי הסיסמאות לא אותו דבר. נסה שוב.'; return; }
+    ok.disabled = true;
+    let saved = false;
+    try { saved = await setPass(one.value); } catch { /* reported below */ }
+    ok.disabled = false;
+    if (saved) done(); else error.textContent = 'לא הצלחתי לשמור בטלפון.';
+  } }, one, two, error, ok, eye(one, two));
+}
+function changePass() {
+  const win = sheet('סיסמה חדשה', h('div', {}, newPass('שמירה', () => { win.close(); toast('הסיסמה הוחלפה'); }), h('button', { class: 'btn plain', onclick: () => win.close() }, 'ביטול')));
+}
+function lockScreen() {
+  return new Promise((open) => {
+    const box = h('div', { class: 'lock-box' }), el = h('div', { id: 'lock' }, box);
+    const top = (title, text) => [h('img', { src: 'icon-192.png', alt: '', width: '92', height: '92' }), h('h1', {}, title), h('p', {}, text)];
+    const done = () => { el.classList.add('opened'); setTimeout(() => el.remove(), 350); open(); };
+    const choose = () => box.replaceChildren(...top('בחר סיסמה', 'תקליד אותה פעם אחת, והטלפון יזכור. אפשר מספרים או אותיות.'), newPass('כניסה', done));
+    const forgot = () => {
+      const code = h('input', { type: 'text', dir: 'ltr', 'aria-label': 'קוד פתיחה', placeholder: 'xxxx-xxxx-xxxx', autocomplete: 'off', autocapitalize: 'none', maxlength: '40' });
+      const error = h('p', { class: 'error', role: 'alert' }), ok = h('button', { class: 'btn primary', type: 'submit' }, 'המשך');
+      box.replaceChildren(...top('שכחתי סיסמה', 'הקלד את הקוד שבסוף הקישור שקיבלת. המשמרות לא יימחקו.'), h('form', { onsubmit: async (e) => {
+        e.preventDefault(); ok.disabled = true; let good = null;
+        try { good = await unlock(code.value); error.textContent = good ? '' : 'הקוד לא נכון.'; } catch { error.textContent = 'לא הצלחתי לבדוק. נסה שוב.'; }
+        ok.disabled = false; if (good) choose();
+      } }, code, error, ok, h('button', { class: 'btn plain', type: 'button', onclick: enter }, 'חזרה')));
+    };
+    const enter = () => {
+      const pass = passField('p-now', 'סיסמה', 'current-password'), error = h('p', { class: 'error', role: 'alert' }), ok = h('button', { class: 'btn primary', type: 'submit' }, 'כניסה');
+      box.replaceChildren(...top('יומית', 'הקלד את הסיסמה שלך'), h('form', { onsubmit: async (e) => {
+        e.preventDefault();
+        /* After 5 mistakes there is a wait, so passwords can't be guessed quickly. */
+        const [n, until] = (read(KEY_TRIES) || '0 0').split(' ').map((x) => Number(x) || 0), wait = Math.min(until - Date.now(), 60000);
+        if (wait > 0) { error.textContent = `יותר מדי ניסיונות. נסה שוב בעוד ${Math.ceil(wait / 1000)} שניות.`; return; }
+        ok.disabled = true;
+        const p = savedPass(); let good = false;
+        try { good = !!p && await scramble(pass.value, p.salt, p.rounds) === p.mark; } catch { /* counts as wrong */ }
+        ok.disabled = false;
+        if (good) { write(KEY_PASSOK, '1'); write(KEY_TRIES, null); done(); return; }
+        write(KEY_TRIES, n + 1 >= 5 ? `0 ${Date.now() + 60000}` : `${n + 1} 0`);
+        pass.value = ''; error.textContent = 'הסיסמה לא נכונה.';
+      } }, pass, error, ok, eye(pass), h('button', { class: 'btn plain', type: 'button', onclick: forgot }, 'שכחתי סיסמה')));
+    };
+    if (savedPass()) enter(); else choose();
+    document.body.append(el);
+  });
+}
+
+/* ---------- the keyboard ---------- */
+/* Android makes the page shorter by itself. The iPhone only covers it, so windows are lifted here. */
+if (window.visualViewport) {
+  const fit = () => {
+    const v = visualViewport, hidden = v.scale > 1.05 ? 0 : Math.max(0, Math.round(innerHeight - v.height - v.offsetTop));
+    document.documentElement.style.setProperty('--kb', `${hidden > 80 ? hidden : 0}px`);
+    document.documentElement.classList.toggle('kb', hidden > 80);
+  };
+  visualViewport.addEventListener('resize', fit); visualViewport.addEventListener('scroll', fit);
+}
+document.addEventListener('focusin', (e) => { if (e.target.matches('input:not([type=file], [type=date])')) setTimeout(() => { if (document.activeElement === e.target) e.target.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 350); });
+
 /* ---------- start ---------- */
+let lastTrouble = 0;
+const trouble = () => { if (Date.now() - lastTrouble > 5000) { lastTrouble = Date.now(); toast('משהו השתבש, אבל המשמרות שמורות. סגור את האפליקציה ופתח שוב.'); } };
+window.addEventListener('error', trouble); window.addEventListener('unhandledrejection', trouble);
 document.addEventListener('pointerdown', (e) => {
   const b = e.target.closest?.('button');
   if (!b || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -527,17 +730,41 @@ document.addEventListener('pointerdown', (e) => {
   Object.assign(i.style, { width: `${size}px`, height: `${size}px`, left: `${e.clientX - box.left - size / 2}px`, top: `${e.clientY - box.top - size / 2}px` });
   b.append(i); setTimeout(() => i.remove(), 650);
 }, { passive: true });
-window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; if (tab === 'more') draw(true); });
-window.addEventListener('appinstalled', () => { installEvent = null; toast('האפליקציה הותקנה'); if (tab === 'more') draw(true); });
-window.addEventListener('storage', (e) => { if (e.key === KEY && !document.querySelector('dialog[open]')) { load(); draw(true); } });
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; if (ready && (tab === 'more' || tab === 'home')) draw(true); });
+window.addEventListener('appinstalled', () => { installEvent = null; toast('האפליקציה הותקנה. היא במסך הבית.'); if (ready) draw(true); });
+window.addEventListener('storage', (e) => { if (e.key === KEY && ready && !document.querySelector('dialog[open]')) { load(); draw(true); } });
 
-load();
-$('nav').append(...TABS.map(([id, name]) => h('button', { onclick: () => go(id) }, icon(id), name)));
-draw();
-const linkCode = location.hash.match(/^#k=([\w-]{12,20})$/)?.[1];
-if (linkCode) {
-  history.replaceState(null, '', location.pathname);
-  if (!state.shifts.length) useCode(linkCode).then((bad) => { if (bad) { toast(bad); if (fresh) openCode(); } });
-} else if (fresh) openCode();
-navigator.storage?.persist?.().catch(() => {});
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+/* Coming back to the app: a new day needs a new summary, and there may be a new version. */
+let away = 0, worker2 = null, renew = false;
+const reload = () => { if (!document.querySelector('dialog[open]') && !$('lock')) location.reload(); else renew = true; };
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { away = Date.now(); return; }
+  if (!ready) return;
+  if (read(KEY_ALWAYS) === '1' && Date.now() - away > 5 * 60000) { location.reload(); return; }
+  if (renew) { reload(); return; }
+  if (!document.querySelector('dialog[open]')) draw(true);
+  worker2?.update().catch(() => {});
+});
+
+let ready = false;
+async function start() {
+  /* The code leaves the address at once, so it isn't seen or copied by mistake. */
+  const linkCode = location.hash.match(/^#k=([\w-]{12,20})$/)?.[1];
+  if (location.hash) history.replaceState(history.state, '', location.pathname);
+  sync();
+  $('nav')?.remove();
+  load();
+  if ('serviceWorker' in navigator) {
+    const had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) reload(); });
+    navigator.serviceWorker.register('sw.js').then((r) => { worker2 = r; }).catch(() => {});
+  }
+  if (!savedPass() || read(KEY_PASSOK) !== '1' || read(KEY_ALWAYS) === '1') await lockScreen();
+  ready = true; draw();
+  if (linkCode && !state.shifts.length) { const bad = await useCode(linkCode); if (bad) { toast(bad); if (fresh) openCode(); } }
+  else if (fresh) openCode();
+  else if (read(KEY_DRAFT)) resumeDraft();
+  navigator.storage?.persist?.().catch(() => {});
+}
+/* Another site must not show the app inside its own page. */
+if (window.top === window.self) start();

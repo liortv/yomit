@@ -254,7 +254,7 @@ async function ranks({ ok, login, see, wage, devCode, boss, idM, D, S2 }) {
 
   /* the dev */
   r = await wage(dev); ok('the dev sees everything the manager sees', r.role === 'dev' && /6111/.test(str(r)) && /6555/.test(str(r)) && /6444/.test(str(r)) && r.tips.length > 0, r);
-  r = await rpc('state', { p_token: dev, p_week: D, p_app: 8 }); ok('and the versions', r.dev.server === 14 && r.dev.stopped === false && r.dev.phones.some((x) => x.app === 8) && r.people.length > 5, r.dev);
+  r = await rpc('state', { p_token: dev, p_week: D, p_app: 8 }); ok('and the versions', r.dev.server === 15 && r.dev.stopped === false && r.dev.phones.some((x) => x.app === 8) && r.people.length > 5, r.dev);
   r = await rpc('manager_set', { p_token: dev, p_person: idDev }); ok('the dev stays the dev', r.error === 'rank', r);
   await group(boss, { p_id: null, p_name: 'Two', p_leader: ID.Shir, p_members: [ID.Noa], p_wages: true });
   r = await rpc('manager_set', { p_token: dev, p_person: ID.Shir, p_code: 'shir1' }); ok('a weak code for a manager is refused', r.error === 'weak' && (await see(boss)).me.role === 'manager', r);
@@ -360,6 +360,51 @@ async function power({ ok, login, see, wage, pick, devCode, managerCode, boss, i
     const at = str((await db.query('select here from yomit.devices where here is not null order by 1')).rows); await status(w2); ok('online: not written again at once', at === str((await db.query('select here from yomit.devices where here is not null order by 1')).rows), 0);
     await db.query("update yomit.devices set here = now() - interval '26 seconds' where here is not null"); ok('online: whoever closed the app is gone from the list, and still connected', (await names()) === '' && (await see(w2)).status === 'ok', 0);
     await status(w2); await rpc('power', { p_token: dev, p_stop: true }); await db.query('update yomit.devices set here = null'); await status(w2); await status(dev); ok('online: while the app is stopped only the dev counts', (await names()) === 'dev', await names()); await rpc('power', { p_token: dev, p_stop: false });
+  }
+  /* Version 15: places, messages about problems, and an older version while the app is stopped */
+  {
+    const id1 = crypto.randomUUID(), id2 = crypto.randomUUID(), bad = [['a worker', w2], ['a stranger', newToken()], ['no token', null]], place = (t, id, name, note = '', gone = false) => rpc('place_save', { p_token: t, p_id: id, p_name: name, p_note: note, p_gone: gone });
+    r = await place(boss, null, ' Hall  One ', 'Main st'); ok('places: the manager adds one', r.ok && r.id, r); const hall = r.id;
+    r = await place(dev, null, 'hall one'); ok('places: the same name twice is refused', r.error === 'place', r);
+    r = await rpc('places', { p_token: dev }); ok('places: the dev sees the one of the manager', r.list.some((x) => x.id === hall && x.name === 'Hall One' && x.note === 'Main st'), r);
+    for (const [who, t] of bad) { r = await rpc('places', { p_token: t }); ok(`places: ${who} CAN NOT see them`, r.error === 'manager' && !r.list, r); r = await place(t, hall, 'X'); ok(`places: ${who} CAN NOT change one`, r.error === 'manager', r); r = await place(t, null, 'X'); ok(`places: ${who} CAN NOT add one`, r.error === 'manager', r); }
+    r = await place(boss, hall, 'Hall One', '', true); const gone = (await rpc('places', { p_token: boss })).list.find((x) => x.id === hall); ok('places: removing only marks it', r.ok && gone?.gone === true, gone);
+    ok('places: nonsense is refused', (await place(boss, null, '  ')).error === 'bad' && (await place(boss, crypto.randomUUID(), 'Y')).error === 'gone', 0);
+
+    const write = (t, id, text, app = 17) => rpc('report_add', { p_token: t, p_id: id, p_text: text, p_app: app }), list = (t) => rpc('reports', { p_token: t }), mark = (t, id, s) => rpc('report_state', { p_token: t, p_id: id, p_state: s });
+    const n0 = (await status(dev)).news; r = await write(w2, id1, '<b>it broke</b>'); ok('messages: a worker writes', r.ok, r); r = await write(w2, id1, 'again'); ok('messages: the same one twice is kept once', r.ok && (await list(w2)).list.length === 1, r);
+    r = await write(boss, id1, 'mine'); ok('messages: nobody writes over the message of another', r.error === 'bad' && (await list(dev)).list.find((x) => x.id === id1).text === '<b>it broke</b>', r);
+    r = await write(boss, id2, 'from the manager'); ok('messages: the manager writes too', r.ok, r);
+    r = await list(w2); ok('messages: a worker sees ONLY their own', r.list.length === 1 && r.list[0].id === id1 && r.list[0].mine && r.list[0].state === 'new' && r.list[0].name === null && !r.all && !r.can, r);
+    r = await list(boss); ok('messages: the manager sees all, with a name, a time and a version', r.all && !r.can && r.list.length >= 2 && r.list.find((x) => x.id === id1).name && r.list.find((x) => x.id === id1).app === 17 && /T\d\d:\d\d$/.test(r.list[0].at), r);
+    r = await list(dev); ok('messages: the dev sees all and may change', r.all && r.can && r.list.length >= 2, r);
+    ok('messages: the dev and the manager hear that there are new ones, and nobody else does', (await status(dev)).news === n0 + 2 && (await status(boss)).news >= 1 && (await status(w2)).news === undefined && (await status(newToken())).news === undefined, 0);
+    for (const [who, t] of [['the manager', boss], ...bad]) { r = await mark(t, id1, 'done'); ok(`messages: ${who} CAN NOT change the state`, r.error === 'dev', r); }
+    ok('messages: and it did not change', (await list(w2)).list[0].state === 'new', 0);
+    r = await mark(dev, id1, 'doing'); ok('messages: the dev changes it, and the writer sees it', r.ok && (await list(w2)).list[0].state === 'doing', r);
+    ok('messages: another state is refused', (await mark(dev, id1, 'x')).error === 'bad' && (await mark(dev, id1, null)).error === 'bad' && (await mark(dev, crypto.randomUUID(), 'done')).error === 'gone', 0);
+    for (const [who, t] of bad.slice(1)) { r = await list(t); ok(`messages: ${who} CAN NOT read`, r.error === 'out' && !r.list, r); r = await write(t, crypto.randomUUID(), 'x'); ok(`messages: ${who} CAN NOT write`, r.error === 'out', r); }
+    r = await rpc('reports_seen', { p_token: w2 }); ok('messages: a worker CAN NOT mark them as read', r.error === 'manager', r);
+    await rpc('reports_seen', { p_token: boss }); ok('messages: read by the manager, still new for the dev', (await status(boss)).news === 0 && (await status(dev)).news === n0 + 2, 0); await rpc('reports_seen', { p_token: dev }); ok('messages: read by the dev', (await status(dev)).news === 0, 0);
+    ok('messages: empty is refused', (await write(w2, crypto.randomUUID(), ' \n ')).error === 'bad' && (await write(w2, null, 'x')).error === 'bad', 0);
+    for (let i = 0; i < 9; i++) await write(w2, crypto.randomUUID(), `m${i}`); r = await write(w2, crypto.randomUUID(), 'too many'); ok('messages: no more than 10 in an hour', r.error === 'much', r);
+
+    const power = (t, stop, back) => rpc('power', { p_token: t, p_stop: stop, ...(back === undefined ? {} : { p_back: back }) }), move = (t, v) => rpc('back', { p_token: t, p_version: v });
+    r = await move(w2, 16); ok('back: nothing to go back to while the app is open', r.error === 'noback', r);
+    for (const [who, t] of [['the manager', boss], ...bad]) { r = await power(t, true, 16); ok(`back: ${who} CAN NOT stop the app with a version`, r.error === 'dev' && !(await status(null)).stopped, r); }
+    r = await power(dev, true, 0); ok('back: a version that can not be is refused', r.error === 'bad', r);
+    r = await power(dev, true, 16); ok('back: the dev stops and chooses 16', r.ok && r.back === 16, r);
+    r = await status(w2); ok('back: a worker hears which version', r.stopped && !r.open && r.back === 16, r); r = await status(newToken()); ok('back: a stranger does not', r.back === undefined, r);
+    ok('back: before agreeing everything is closed', (await see(w2)).error === 'stopped' && (await see(boss)).error === 'stopped' && (await rpc('places', { p_token: boss })).error === 'stopped', 0);
+    ok('back: messages still work while it is closed', (await write(boss, crypto.randomUUID(), 'closed?')).ok && (await list(w2)).list.length === 10, 0);
+    ok('back: only the version that was chosen', (await move(w2, 15)).error === 'noback' && (await move(w2, null)).error === 'noback' && (await see(w2)).error === 'stopped', 0); r = await move(newToken(), 16); ok('back: a stranger CAN NOT', r.error === 'stopped', r);
+    r = await move(w2, 16); ok('back: a worker agrees, and is inside', r.ok && (await see(w2)).status === 'ok' && (await status(w2)).open && (await status(w2)).in, r);
+    ok('back: with the same rights as always', (await rpc('users', { p_token: w2 })).error === 'stopped' && (await rpc('places', { p_token: w2 })).error === 'stopped' && !(await see(w2)).people && (await power(w2, false)).error !== undefined && (await status(w2)).stopped, 0);
+    ok('back: the others are still outside', (await see(boss)).error === 'stopped', 0); await move(boss, 16); ok('back: the manager too, and works as a manager', (await rpc('users', { p_token: boss })).ok && (await rpc('places', { p_token: boss })).ok, 0);
+    await power(dev, true, 15); ok('back: when the dev chooses another version, everyone has to agree again', (await see(w2)).error === 'stopped' && (await see(boss)).error === 'stopped', 0);
+    await power(dev, true); ok('back: the older app stops without a version', (await status(w2)).back === null && (await see(w2)).error === 'stopped', 0);
+    await power(dev, true, 16); await power(dev, false); await power(dev, true, 16); ok('back: a new stop needs a new yes', (await see(w2)).error === 'stopped', 0); await power(dev, false); ok('back: and then all is open again', (await see(w2)).status === 'ok' && (await see(boss)).status === 'ok' && !(await status(w2)).stopped && (await status(w2)).back === undefined, 0);
+    if (window.db) for (const t of ['places', 'reports', 'power', 'devices']) { let shut = false; await db.exec('begin; set local role anon'); try { await db.query(`select * from yomit.${t}`); } catch { shut = true; } await db.exec('rollback'); ok(`RLS: the table ${t} is closed to the internet`, shut, 0); }
   }
   r = await rpc('person_remove', { p_token: dev, p_person: idDev }); ok('the dev CAN NOT be removed, not even by the dev', r.error === 'rank', r);
   r = await rpc('person_remove', { p_token: boss, p_person: idM }); ok('the manager CAN NOT remove the manager', r.error === 'rank', r);

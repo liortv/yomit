@@ -60,7 +60,7 @@ const DEMO_ALL = {
     return { status: 'ok', me: { name: p.name, role: p.role }, now: demoNow(), week, state: shown && state ? state : 'none',
       open: Object.keys(B.weeks).filter((w) => B.weeks[w] === 'open' && w >= weekOf(today())).sort(),
       shifts: shown ? B.shifts.filter((s) => s.week === week).sort((a, b) => (a.day + a.starts).localeCompare(b.day + b.starts)).map((s) => ({ id: s.id, day: s.day, starts: s.starts, ends: s.ends, title: s.title, need: s.need, past: started(s), who: inside(s).map(who) })) : [],
-      ...(p.role === 'dev' ? { dev: { server: VERSION, visit: demoNow(), backup: demoNow(), phones: B.devices.filter((y) => y.status === 'ok').map((y) => ({ name: personOf(y.person).name, label: y.label, app: y.app || VERSION - (y.id.length % 2) })) } } : {}),
+      ...(p.role === 'dev' ? { dev: { server: NEED_SERVER, visit: demoNow(), backup: demoNow(), phones: B.devices.filter((y) => y.status === 'ok').map((y) => ({ name: personOf(y.person).name, label: y.label, app: y.app || VERSION - (y.id.length % 2) })) } } : {}),
       ...(boss ? { groups: B.groups.map((g) => ({ ...g, members: [...g.members] })), people: B.people.filter((x) => x.active).sort((a, b) => RANKS.indexOf(a.role) - RANKS.indexOf(b.role)).map((x) => ({ id: x.id, name: x.name, role: x.role, mine: x.id === p.id, phone: x.role === 'dev' && p.role !== 'dev' ? null : B.devices.findLast((y) => y.person === x.id && y.status === 'ok')?.label || null,
         waiting: B.devices.filter((y) => y.person === x.id && y.status === 'waiting').map((y) => ({ id: y.id, label: y.label })) })) } : {}) };
   },

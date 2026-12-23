@@ -134,7 +134,7 @@ function openSend() {
       h('section', { class: 'card glass' }, h('h2', {}, 'מי זה מי'), h('p', {}, 'כל עובד יראה רק את השעות והשכר שמחוברים אליו. בדוק שהשמות נכונים.'), used.map((w) => {
         const pick = h('select', { id: `who-${w.id}`, onchange: () => { map[w.id] = pick.value; write(KEY_SENTMAP, JSON.stringify(map)); fill(); } }, h('option', { value: '' }, 'לא מחובר (העובדים לא יראו)'), T.data.people.map((p) => h('option', { value: p.id }, p.mine ? `${p.name} (אתה)` : p.name)));
         pick.value = map[w.id]; return h('div', {}, h('label', { for: `who-${w.id}` }, `${w.name} בטלפון הוא:`), pick);
-      }), alone ? h('p', {}, 'חסר שם? הוסף קודם את העובד ב"עובדים וקודים". אפשר גם להעביר עכשיו ולחבר אחר כך.') : null),
+      }), alone ? h('p', {}, 'חסר שם? הוסף קודם את העובד ב"כל המשתמשים". אפשר גם להעביר עכשיו ולחבר אחר כך.') : null),
       checks ? h('div', { class: 'check' }, h('span', { class: 'tag' }, 'לבדוק'), h('p', {}, `יש ${checks} דברים שעוד מסומנים "לבדוק". אפשר להעביר ולתקן אחר כך: תיקון בטלפון יחכה כאן לאישור.`)) : null,
       error, h('button', { class: 'btn primary big', onclick: async (e) => {
         const b = e.currentTarget; b.disabled = true; error.textContent = ''; write(KEY_SENTMAP, JSON.stringify(map));
@@ -160,6 +160,7 @@ function openCheck() {
     const people = async () => (await need('state', { p_week: day })).people, clear = async () => { for (const g of (await need('state', { p_week: day })).groups) if (g.name === GROUP) await call('group_remove', { p_token: boss, p_id: g.id }); for (const p of await people()) if (NAMES.includes(p.name)) await call('person_remove', { p_token: boss, p_person: p.id }); };
     let race = null, sentTest = false;
     try {
+      if ((await call('users', { p_token: boss })).error === 'old') throw new Error(why('old'));
       await clear();
       const [A, B2, L] = [await need('person_add', { p_name: NAMES[0] }), await need('person_add', { p_name: NAMES[1] }), await need('person_add', { p_name: NAMES[2] })], a = new64(), b = new64(), l = new64();
       for (const [p, t] of [[A, a], [B2, b], [L, l]]) { const r = await call('login', { p_name: p.name, p_code: p.code, p_token: t, p_label: 'בדיקה' }); if (r.error) throw new Error(why(r.error)); }
@@ -187,6 +188,13 @@ function openCheck() {
       show((await call('group_save', { p_token: l, ...G, p_wages: true, p_members: [id(NAMES[0]), id(NAMES[1])] })).error === 'manager', 'ראש צוות מנסה להרחיב לעצמו את ההרשאות');
       show((await call('hours_save', { p_token: l, p_rows: [row('b', NAMES[1], 100)], p_tips: [], p_remove: [] })).error === 'manager', 'ראש צוות מנסה לשנות שכר בקבוצה שלו');
       show((await call('manager_set', { p_token: b, p_person: id(NAMES[1]) })).error === 'dev' && (await call('manager_set', { p_token: l, p_person: id(NAMES[2]) })).error === 'dev', 'עובד וראש צוות מנסים להפוך למנהל');
+      const denied = async (fn, args, word) => (await Promise.all([b, l].map((t) => call(fn, { p_token: t, ...args })))).every((x) => x.error === word), dev = all.find((p) => p.role === 'dev'), head = all.find((p) => p.role === 'manager');
+      show(await denied('users', {}, 'manager'), 'עובד וראש צוות מנסים לראות את כל המשתמשים והקודים');
+      show(await denied('release', { p_person: id(NAMES[0]) }, 'manager'), 'עובד וראש צוות מנסים לנתק מכשיר של מישהו אחר');
+      show(await denied('power', { p_stop: false }, 'dev'), 'עובד וראש צוות מנסים להפעיל ולעצור את האפליקציה');
+      show((await call('login', { p_name: A.name, p_code: A.code, p_token: new64(), p_label: 'בדיקה' })).error === 'busy', 'מכשיר שני מנסה להיכנס עם אותו קוד');
+      const listed = (await need('users', {})).people; show(listed.filter((p) => isTop(p.role)).every((p) => !p.code) && listed.some((p) => p.code === A.code), 'הקודים של המתכנת והמנהל לא נמצאים ברשימה', 'תקין');
+      if (T.data?.me?.role === 'manager') show((await Promise.all([dev, head].map((p) => call('release', { p_token: boss, p_person: p.id })))).every((x) => x.error === 'rank') && (await Promise.all([dev, head].map((p) => call('person_code', { p_token: boss, p_person: p.id })))).every((x) => x.error === 'rank'), 'מנהל מנסה להחליף את הקוד של המתכנת ושל המנהל');
       if (T.data?.me?.role === 'manager') show((await call('manager_set', { p_token: boss, p_person: null })).error === 'dev', 'מנהל מנסה למנות מנהל אחר');
       const after = (await need('pay', month1)).rows.filter((x) => x.shift === tag); show(after.length === 2 && after.some((x) => x.rate === 77700) && after.some((x) => x.rate === 5000), 'אחרי כל הניסיונות, השכר לא השתנה', 'תקין');
       /* Two at the same moment for one place, in an empty week far ahead. */

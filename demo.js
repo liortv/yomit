@@ -6,7 +6,7 @@
    read() and write() use FAKE, the hours are never opened, and fetch is switched off. */
 const DEMO = location.hash === '#demo';
 const FAKE = new Map();
-const B = { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], mine: {}, phones: [], codes: {}, on: true, sneak: false, tools: false, news: [], n: 0, last: {}, gone: false, timer: 0 };
+const B = { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], mine: {}, stopped: false, on: true, sneak: false, tools: false, news: [], n: 0, last: {}, gone: false, timer: 0 };
 let realFetch = window.fetch.bind(window);
 if (DEMO) window.fetch = () => Promise.reject(new TypeError('demo'));
 
@@ -47,25 +47,25 @@ const DEMO_ALL = {
   login({ p_name, p_code, p_token, p_label }) {
     const code = p_code.toLowerCase().replace(/[^0-9a-z]/g, ''), p = B.people.find((x) => x.active && x.code === code);
     if (!p || (!isTop(p.role) && !samePerson(p.name, p_name))) return { error: 'wrong' };
+    if (B.stopped && p.role !== 'dev') return { error: 'stopped' };
     if (B.devices.some((d) => d.token === p_token)) return { error: 'again' };
-    const status = !isTop(p.role) && B.devices.some((d) => d.person === p.id && d.status === 'ok') ? 'waiting' : 'ok';
-    B.devices.push({ id: demoId(), person: p.id, token: p_token, label: p_label, status });
+    if (B.devices.some((d) => d.person === p.id && d.status === 'ok')) return { error: 'busy' };
+    B.devices.push({ id: demoId(), person: p.id, token: p_token, label: p_label, status: 'ok' });
     B.mine[p.id] = p_token;
-    return { status, name: p.name, role: p.role };
+    return { status: 'ok', name: p.name, role: p.role };
   },
   logout(args, d) { if (d) { d.status = 'off'; if (B.mine[d.person] === d.token) delete B.mine[d.person]; } return { ok: true }; },
   state({ p_week, p_app }, d) {
     const p = d && personOf(d.person);
     if (!p?.active || d.status === 'off') return { error: 'out' };
-    if (d.status === 'waiting') return { status: 'waiting', name: p.name };
+    if (B.stopped && p.role !== 'dev') return { error: 'stopped' };
     d.app = p_app; const boss = isTop(p.role), week = weekOf(p_week || today()), state = B.weeks[week], shown = boss || (state && state !== 'draft');
     const who = (k) => ({ name: personOf(k.person).name, mine: k.person === p.id, ...(boss ? { id: k.person } : {}) });
     return { status: 'ok', me: { name: p.name, role: p.role }, now: demoNow(), week, state: shown && state ? state : 'none',
       open: Object.keys(B.weeks).filter((w) => B.weeks[w] === 'open' && w >= weekOf(today())).sort(),
       shifts: shown ? B.shifts.filter((s) => s.week === week).sort((a, b) => (a.day + a.starts).localeCompare(b.day + b.starts)).map((s) => ({ id: s.id, day: s.day, starts: s.starts, ends: s.ends, title: s.title, need: s.need, past: started(s), who: inside(s).map(who) })) : [],
-      ...(p.role === 'dev' ? { dev: { server: NEED_SERVER, visit: demoNow(), backup: demoNow(), phones: B.devices.filter((y) => y.status === 'ok').map((y) => ({ name: personOf(y.person).name, label: y.label, app: y.app || VERSION - (y.id.length % 2) })) } } : {}),
-      ...(boss ? { groups: B.groups.map((g) => ({ ...g, members: [...g.members] })), people: B.people.filter((x) => x.active).sort((a, b) => RANKS.indexOf(a.role) - RANKS.indexOf(b.role)).map((x) => ({ id: x.id, name: x.name, role: x.role, mine: x.id === p.id, phone: x.role === 'dev' && p.role !== 'dev' ? null : B.devices.findLast((y) => y.person === x.id && y.status === 'ok')?.label || null,
-        waiting: B.devices.filter((y) => y.person === x.id && y.status === 'waiting').map((y) => ({ id: y.id, label: y.label })) })) } : {}) };
+      ...(p.role === 'dev' ? { dev: { server: NEED_SERVER, stopped: B.stopped, visit: demoNow(), backup: demoNow(), phones: B.devices.filter((y) => y.status === 'ok').map((y) => ({ name: personOf(y.person).name, label: y.label, app: y.app || VERSION - (y.id.length % 2) })) } } : {}),
+      ...(boss ? { groups: B.groups.map((g) => ({ ...g, members: [...g.members] })), people: B.people.filter((x) => x.active).sort((a, b) => RANKS.indexOf(a.role) - RANKS.indexOf(b.role)).map((x) => ({ id: x.id, name: x.name, role: x.role, mine: x.id === p.id, phone: x.role === 'dev' && p.role !== 'dev' ? null : B.devices.findLast((y) => y.person === x.id && y.status === 'ok')?.label || null })) } : {}) };
   },
 };
 const RANKS = ['dev', 'manager', 'leader', 'worker'];
@@ -153,23 +153,33 @@ const DEMO_BOSS = {
     Object.assign(g, { name, leader: p_leader, members: [...p_members], shifts: p_shifts, hours: p_hours || p_wages, wages: p_wages }); demoRanks(); return { ok: true, id: g.id };
   },
   group_remove({ p_id }) { B.groups = B.groups.filter((g) => g.id !== p_id); demoRanks(); return { ok: true }; },
-  person_code({ p_person, p_token }, me) {
-    const p = personOf(p_person); if (!p?.active) return { error: 'gone' };
-    if (p.role === 'dev' && me.role !== 'dev') return { error: 'rank' };
-    p.code = demoCode(p.role);
-    for (const d of B.devices) if (d.person === p.id && d.token !== p_token) d.status = 'off';
-    return { ok: true, name: p.name, role: p.role, code: p.code };
+  /* Everyone in the test world and nobody else. The real people are not here, and these are not in the real list. */
+  users(args, me) {
+    const on = B.people.filter((p) => p.active), n = (r) => on.filter((p) => p.role === r).length;
+    return { ok: true, role: me.role, count: { dev: n('dev'), manager: n('manager'), leader: n('leader'), worker: n('worker'), all: on.length },
+      people: [...on].sort((a, b) => a.name.localeCompare(b.name)).map((p) => ({ id: p.id, name: p.name, role: p.role, mine: p.id === me.id, code: isTop(p.role) ? null : p.code, phone: p.role === 'dev' && me.role !== 'dev' ? null : B.devices.find((d) => d.person === p.id && d.status === 'ok')?.label || null,
+        groups: B.groups.filter((g) => g.leader === p.id || g.members.includes(p.id)).map((g) => ({ name: g.name, leader: personOf(g.leader)?.name || null })) })) };
   },
-  person_remove({ p_person }) {
+  release({ p_person }, me) {
     const p = personOf(p_person); if (!p?.active) return { error: 'gone' };
-    if (isTop(p.role)) return { error: 'rank' };
+    if (isTop(p.role) && me.role !== 'dev') return { error: 'rank' };
+    for (const d of B.devices) if (d.person === p.id) d.status = 'off'; return { ok: true };
+  },
+  person_code({ p_person, p_token, p_code }, me) {
+    const p = personOf(p_person); if (!p?.active) return { error: 'gone' };
+    if (isTop(p.role) && me.role !== 'dev') return { error: 'rank' };
+    if (p_code && me.role !== 'dev') return { error: 'dev' };
+    if (isTop(p.role) && !demoStrong(p_code)) return { error: 'weak' };
+    if (p_code && B.people.some((x) => x !== p && x.active && x.code === p_code)) return { error: 'taken' };
+    p.code = p_code || demoCode(p.role);
+    for (const d of B.devices) if (d.person === p.id && d.token !== p_token) d.status = 'off';
+    return { ok: true, name: p.name, role: p.role, ...(isTop(p.role) ? {} : { code: p.code }) };
+  },
+  person_remove({ p_person }, me) {
+    const p = personOf(p_person); if (!p?.active) return { error: 'gone' };
+    if (p.role === 'dev' || (p.role === 'manager' && me.role !== 'dev')) return { error: 'rank' };
     p.active = false; demoRanks(); for (const d of B.devices) if (d.person === p.id) d.status = 'off';
     B.picks = B.picks.filter((k) => k.person !== p.id || started(B.shifts.find((s) => s.id === k.shift))); return { ok: true };
-  },
-  device({ p_device, p_yes }) {
-    const d = B.devices.find((x) => x.id === p_device && x.status === 'waiting'); if (!d) return { error: 'gone' };
-    if (p_yes) for (const o of B.devices) if (o.person === d.person) o.status = 'off';
-    d.status = p_yes ? 'ok' : 'off'; return { ok: true };
   },
   backups: () => ({ ok: true, list: [...B.backups].sort((a, b) => b.day.localeCompare(a.day) || b.n - a.n).map((b) => { const x = JSON.parse(b.data); return { id: b.n, day: b.day, kind: b.kind, time: b.time, shifts: x.shifts.length, picks: x.picks.length }; }) }),
   restore({ p_backup }) {
@@ -179,18 +189,22 @@ const DEMO_BOSS = {
     B.picks = x.picks.filter((k) => personOf(k.person)?.active); return { ok: true };
   },
 };
+const demoStrong = (c) => !!c && c.length >= 10 && /[a-z]/.test(c) && /\d/.test(c) && new Set(c).size >= 6;
 const DEMO_DEV = {
-  manager_set({ p_person }) {
+  power({ p_stop }) { B.stopped = p_stop; return { ok: true, stopped: p_stop }; },
+  manager_set({ p_person, p_code }) {
     const p = personOf(p_person); if (!p?.active) return { error: 'gone' };
     if (isTop(p.role)) return { error: 'rank' };
+    if (!demoStrong(p_code)) return { error: 'weak' };
     for (const x of B.people) if (x.role === 'manager') x.role = 'worker';
-    p.role = 'manager'; p.code = demoCode('manager'); demoRanks(); return { ok: true, name: p.name, role: p.role, code: p.code };
+    p.role = 'manager'; p.code = p_code; demoRanks(); return { ok: true, name: p.name, role: p.role };
   },
 };
 async function demoCall(fn, args) {
   await new Promise((r) => setTimeout(r, 180));
   const d = B.devices.find((x) => x.token === args.p_token), me = d?.status === 'ok' && personOf(d.person)?.active ? personOf(d.person) : null;
   if (Object.hasOwn(DEMO_ALL, fn)) return DEMO_ALL[fn](args, d);
+  if (B.stopped && me?.role !== 'dev') return { error: 'stopped' };
   if (Object.hasOwn(DEMO_WORKER, fn)) return me ? DEMO_WORKER[fn](args, me) : { error: 'out' };
   if (Object.hasOwn(DEMO_DEV, fn)) return me?.role === 'dev' ? DEMO_DEV[fn](args) : { error: 'dev' };
   return isTop(me?.role) ? DEMO_BOSS[fn](args, me) : { error: 'manager' };
@@ -255,6 +269,8 @@ async function demoSteal() {
     row('למנות מנהל אחר', (await call('manager_set', { p_token: t, p_person: other.id })).error);
     row('להחליף את הקוד של המתכנת', (await call('person_code', { p_token: t, p_person: dev.id })).error);
     row('להסיר את המתכנת', (await call('person_remove', { p_token: t, p_person: dev.id })).error);
+    row('לנתק את המכשיר של המתכנת', (await call('release', { p_token: t, p_person: dev.id })).error);
+    row('לעצור את האפליקציה', (await call('power', { p_token: t, p_stop: false })).error);
     end = 'את כל השאר מנהל רואה ומשנה.';
   } else {
     const got = await call('pay', month1), has = got.rows || [], team = await call('team', { p_token: t, p_week: T.week }), closed = me.role === 'leader' && B.groups.find((g) => g.leader === me.id && !g.wages && g.members.length);
@@ -265,6 +281,9 @@ async function demoSteal() {
     row(`להוריד את השכר של ${other.name}`, (await call('hours_save', { p_token: t, p_rows: B.hours.filter((x) => x.person === other.id).slice(0, 1).map((x) => ({ ...x, rate: 100 })), p_tips: [], p_remove: [] })).error);
     row(`להסיר את ${other.name} ממשמרת`, (await call('assign', { p_token: t, p_shift: B.shifts[0].id, p_person: other.id, p_on: false })).error);
     if (me.role === 'leader') row('להוסיף לעצמי עובדים והרשאות', (await call('group_save', { p_token: t, p_id: B.groups.find((g) => g.leader === me.id).id, p_name: 'x', p_leader: me.id, p_members: [other.id], p_shifts: true, p_hours: true, p_wages: true })).error);
+    row('לראות את כל המשתמשים והקודים', (await call('users', { p_token: t })).error);
+    row('לנתק מכשיר של מישהו אחר', (await call('release', { p_token: t, p_person: other.id })).error);
+    row('לעצור את האפליקציה', (await call('power', { p_token: t, p_stop: false })).error);
     row('להפוך למנהל', (await call('manager_set', { p_token: t, p_person: me.id })).error);
     const mine = has.filter((x) => x.mine).length;
     end = got.error ? 'הטלפון הזה לא מחובר, ולכן לא קיבל כלום.' : `השרת החזיר ${mine} שורות של ${me.name}${me.role === 'leader' ? ` ו-${has.length - mine} שורות של הקבוצה` : ''}, ושום דבר אחר.`;
@@ -275,7 +294,7 @@ async function demoSteal() {
 function demoBe(person, token = B.mine[person.id]) {
   /* No codes here: whoever has no phone in the app right now, like a new worker or someone who left, simply gets one. */
   if (!B.devices.some((d) => d.token === token && d.status !== 'off')) {
-    token = demoToken(); for (const d of B.devices) if (d.person === person.id && d.status === 'ok' && !isTop(person.role)) d.status = 'off';
+    token = demoToken(); for (const d of B.devices) if (d.person === person.id && d.status === 'ok') d.status = 'off';
     B.mine[person.id] = token; B.devices.push({ id: demoId(), person: person.id, token, label: 'הטלפון הזה', status: 'ok' });
   }
   B.last[person.role] = person.id;
@@ -289,32 +308,27 @@ function demoLook(person, token) {
   const layer = { screen: true, back: () => { dropLayer(layer); if (was?.active) demoBe(was, old || undefined); window.scrollTo(0, y); } };
   layers.push(layer); sync(); demoBe(person, token);
 }
-function demoNewPhone(person) {
-  const token = demoToken(); B.devices.push({ id: demoId(), person: person.id, token, label: 'טלפון חדש', status: 'waiting' });
-  B.phones.push({ token, person: person.id });
-  news(`טלפון חדש מנסה להיכנס עם הקוד של ${person.name}, ומחכה לאישור של המנהל.`);
-  draw(true); loadTeam();
+/* Someone tries a code that is already connected on another phone. */
+async function demoNewPhone(person) {
+  const r = await call('login', { p_name: person.name, p_code: person.code, p_token: demoToken(), p_label: 'טלפון שני' });
+  news(`מישהו ניסה להיכנס עם הקוד של ${person.name} ממכשיר שני. ${r.error ? 'הוא לא נכנס.' : 'הוא נכנס, כי המכשיר הקודם שוחרר.'}`); toast(r.error ? why(r.error) : 'הקוד היה פנוי, והמכשיר השני נכנס');
 }
 const RANK_CAN = { dev: 'רואה הכול, ורק הוא ממנה מנהל', manager: 'רואה ומשנה הכול', leader: 'רואה רק את הקבוצה שלו', worker: 'רואה רק את עצמו' };
 function demoPanel() {
-  const now = read(KEY_TEAM), me = personOf(demoMe()), chip = (text, on, press) => h('button', { 'aria-pressed': String(on), onclick: press }, text);
-  const phones = B.phones.filter((x) => personOf(x.person).active && B.devices.some((d) => d.token === x.token && d.status !== 'off'));
+  const me = personOf(demoMe()), chip = (text, on, press) => h('button', { 'aria-pressed': String(on), onclick: press }, text);
   newsBox.el = h('ul', { class: 'news', 'aria-live': 'off' }, B.news.map((t) => h('li', {}, t)));
-  const extra = phones.some((x) => x.token === now);
   const of = (rank) => B.people.filter((p) => p.active && p.role === rank), role = me?.role, group = (p) => B.groups.find((g) => g.leader === p.id || g.members.includes(p.id))?.name;
   const as = (rank, text) => h('button', { class: 'btn', 'aria-pressed': String(role === rank), onclick: () => { const l = of(rank), p = l.find((x) => x.id === B.last[rank]) || l[0]; if (p) demoLook(p); else toast('אין עכשיו ראש צוות. המנהל בוחר אותו ב"קבוצות וראשי צוות".'); } }, text);
   return h('section', { class: 'card glass demo-card' }, h('h2', {}, 'עולם הבדיקה'),
     as('manager', 'תראה לי בתור מנהל'), as('leader', 'תראה לי בתור ראש צוות'), as('worker', 'תראה לי בתור עובד'), role === 'dev' ? null : as('dev', 'חזרה למסך המתכנת'),
     me ? h('p', { class: 'rank' }, `עכשיו אתה רואה מה ש${me.name} רואה. ${RANK[role]}: ${RANK_CAN[role]}.`) : null,
-    role === 'leader' || role === 'worker' ? h('div', { class: 'chips' }, of(role).map((p) => chip(group(p) ? `${p.name}, ${group(p)}` : p.name, me.id === p.id && !extra, () => demoLook(p)))) : null,
-    !phones.length ? null : h('div', { class: 'chips' },
-      phones.map((x) => chip(`${personOf(x.person).name}, טלפון חדש`, x.token === now, () => demoLook(personOf(x.person), x.token)))),
+    role === 'leader' || role === 'worker' ? h('div', { class: 'chips' }, of(role).map((p) => chip(group(p) ? `${p.name}, ${group(p)}` : p.name, me.id === p.id, () => demoLook(p)))) : null,
     h('h2', { class: 'gap' }, 'מה הבוטים עושים'), newsBox.el,
     h('details', { open: B.tools, ontoggle: (e) => { B.tools = e.target.open; } }, h('summary', {}, 'דברים לנסות'), h('div', { class: 'chips' }, chip(B.on ? 'לעצור את הבוטים' : 'להפעיל את הבוטים', false, () => { B.on = !B.on; draw(true); }),
       chip('שניים על אותו מקום', false, () => { const t = demoRace(); toast(t || 'אין עכשיו משמרת מתאימה. פתח שבוע או הוסף משמרת.'); loadTeam(); }),
       me && !isTop(me.role) ? chip('שבוט יקדים אותי', B.sneak, () => { B.sneak = !B.sneak; draw(true); if (B.sneak) toast('עכשיו לחץ "אני רוצה לעבוד". בוט ילחץ רגע לפניך.'); }) : null,
       me && me.role !== 'dev' ? chip('לנסות לעשות מה שאסור לי', false, demoSteal) : null,
-      chip('טלפון חדש מנסה להיכנס', false, () => { const p = me && !isTop(me.role) ? me : oneOf(B.people.filter((x) => x.bot && x.active)); if (p) { demoNewPhone(p); toast(`טלפון חדש של ${p.name} מחכה לאישור`); } }),
+      chip('מכשיר שני עם אותו קוד', false, () => { const p = me && !isTop(me.role) ? me : oneOf(B.people.filter((x) => x.bot && x.active)); if (p) demoNewPhone(p); }),
       chip('מדריך התקנה: סמסונג', false, () => openGuide('android', true)), chip('מדריך התקנה: אייפון', false, () => openGuide('iphone', true)))),
     h('button', { class: 'btn danger', onclick: demoWipe }, 'מחק את כל הבדיקה'));
 }
@@ -338,7 +352,7 @@ async function demoAllowed() {
 /* One press, and nothing is left: the people, the shifts, the wages, and the pretend server itself. */
 function demoWipe() {
   clearInterval(B.timer); FAKE.clear(); state = blank(); newsBox.el = null;
-  Object.assign(B, { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], mine: {}, phones: [], codes: {}, news: [], last: {}, asking: null, gone: true });
+  Object.assign(B, { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], mine: {}, stopped: false, news: [], last: {}, asking: null, gone: true });
   T.turn++; T.data = null; T.week = null; T.note = ''; T.offline = '';
   layers.splice(1); draw(); window.scrollTo(0, 0); sync();
 }
@@ -353,7 +367,7 @@ async function startDemo() {
   demoWorld();
   document.documentElement.classList.add('demo');
   document.body.prepend(h('div', { id: 'strip', role: 'note' }, h('b', {}, 'מצב בדיקה – הכל מזויף'), h('button', { onclick: leaveDemo }, 'צא ממצב בדיקה')));
-  showTeam(); demoNewPhone(personOf(B.groups[0].members[1]));
+  showTeam();
   B.timer = setInterval(demoTick, 5000);
 }
 function demoWorld() {

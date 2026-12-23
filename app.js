@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 12;
+const VERSION = 13;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -78,6 +78,7 @@ function typed(text) {
 
 let toastTimer;
 function toast(text) {
+  if (H.on) return; /* while the app is stopped only one sentence is shown */
   const el = $('toast');
   /* An open window covers the whole page, so the message has to sit inside it. */
   ([...document.querySelectorAll('dialog[open]:not(.closing)')].pop() || document.body).append(el);
@@ -272,7 +273,7 @@ function sheet(title, body, canClose) {
     const ok = canClose ? canClose() : true;
     if (ok === true) close(); else Promise.resolve(ok).then((yes) => yes && close());
   };
-  const layer = { back: tryClose };
+  const layer = { back: tryClose, shut: close };
   el.addEventListener('cancel', (e) => { if (e.target === el) { e.preventDefault(); tryClose(); } });
   el.addEventListener('close', () => { if (el.contains($('toast'))) document.body.append($('toast')); dropLayer(layer); el.remove(); });
   el.addEventListener('click', (e) => { if (e.target === el && e.clientY < el.getBoundingClientRect().top) tryClose(); });
@@ -281,7 +282,7 @@ function sheet(title, body, canClose) {
     if (e.key === 'Enter' && e.target.matches('input:not([type=file])')) { e.preventDefault(); e.target.blur(); }
   });
   document.body.append(el); el.showModal(); head.focus();
-  layers.push(layer); sync();
+  layers.push(layer); sync(); raiseHalt();
   return { el, close, tryClose, layer };
 }
 function ask(title, text, yes, danger) {
@@ -947,7 +948,7 @@ window.addEventListener('storage', (e) => { if (e.key === KEY && ready && !docum
 
 /* Coming back to the app: a new day needs a new summary, and there may be a new version. */
 let away = 0, worker2 = null, renew = false;
-const reload = () => { if (!document.querySelector('dialog[open]') && !$('lock')) location.reload(); else renew = true; };
+const reload = () => { if (!document.querySelector('dialog[open]:not(#halt)') && !$('lock')) location.reload(); else renew = true; };
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { away = Date.now(); return; }
   if (!ready) return;
@@ -968,6 +969,9 @@ async function start() {
   if (location.hash && codeKept) history.replaceState(history.state, '', location.pathname);
   sync();
   $('nav')?.remove();
+  /* Is the app stopped? Known before anything is shown, unless there is no internet, and then what was known last time counts. */
+  if (read(KEY_HALT) === '1') halt(true);
+  if (navigator.onLine !== false) await Promise.race([askStatus(), new Promise((r) => setTimeout(r, 1500))]);
   await openData();
   mirror();
   if ('serviceWorker' in navigator) {

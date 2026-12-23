@@ -218,6 +218,11 @@ select option { background: #0F302A; color: #fff; }
 input[type=time] { font-size: 21px; text-align: center; }
 .lock-box .tiles { text-align: start; } .lock-box .tile p { margin: 0; }
 
+.row .code { margin: 8px 0 0; color: var(--text); } .row.user > small { display: block; margin-top: 6px; color: var(--dim); font-size: 16px; } .users-head { margin-top: 22px; } .users-tile { margin-top: 24px; }
+/* Above everything, also above open windows. */
+#halt { inset: 0; width: 100vw; max-width: none; height: 100dvh; max-height: none; padding: calc(var(--top) + 22vh) 22px calc(var(--bottom) + 24px); border: 0; border-radius: 0; text-align: center; background: var(--deep); animation: none; }
+#halt h1 { font-size: 27px; line-height: 1.4; } #halt::backdrop { background: var(--deep); }
+
 /* ---------- the test mode ---------- */
 #strip { position: sticky; top: 0; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 10px; height: calc(var(--top) + 60px); padding: var(--top) 14px 0; background: repeating-linear-gradient(135deg, #FFD368 0 18px, #F6BE3C 18px 36px); color: #241A00; line-height: 1.2; }
 #strip button { flex: none; min-height: 44px; padding: 0 14px; border-radius: 22px; background: #241A00; color: #FFE39A; font-size: 16px; font-weight: 700; }

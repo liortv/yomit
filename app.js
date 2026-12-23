@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 7;
+const VERSION = 8;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -339,6 +339,7 @@ function homeScreen() {
       tile('הגדרות', 'גיבוי, סיסמה והתקנה בטלפון', 'more', show('more'), 'wide')),
     checksBanner(), backupBanner()];
 }
+const teamRole = () => { try { return JSON.parse(read(KEY_TEAMLAST)).data.me.role; } catch { return ''; } };
 const bossPhone = () => { try { const d = JSON.parse(read(KEY_TEAMLAST)).data; T.data ||= d; return d.me.role === 'manager'; } catch { return false; } };
 /* Chrome tells us when the app can be installed. The iPhone never does, so there we explain how. */
 function installBanner() {
@@ -504,7 +505,8 @@ function moreScreen() {
       installEvent && !standalone() ? h('button', { class: 'btn primary', onclick: install }, 'התקנת האפליקציה') : null,
       h('button', { class: 'btn', onclick: () => openGuide() }, 'איך להתקין')),
     h('section', { class: 'card glass' }, h('h2', {}, 'המשמרות מדצמבר'), h('p', {}, 'אם חסרות משמרות מההתחלה, אפשר להחזיר אותן עם הקוד שבסוף הקישור.'), h('button', { class: 'btn', onclick: openCode }, 'להחזיר עם קוד')),
-    h('section', { class: 'card glass' }, h('h2', {}, 'מצב בדיקה'), h('p', {}, 'לנסות את הסידור והשכר עם מנהל ועובדים מזויפים. השעות שלך לא משתנות, ושום דבר לא נשלח.'), h('button', { class: 'btn', onclick: () => { location.hash = 'demo'; } }, 'כניסה למצב בדיקה')),
+    /* After the server is connected this is only for the dev. */
+    teamOn() && teamRole() !== 'dev' ? null : h('section', { class: 'card glass' }, h('h2', {}, 'מצב בדיקה'), h('p', {}, 'לנסות את ארבע הדרגות עם אנשים מזויפים. השעות שלך לא משתנות, ושום דבר לא נשלח.'), h('button', { class: 'btn', onclick: () => { location.hash = 'demo'; } }, 'כניסה למצב בדיקה')),
     h('p', { class: 'version' }, `יומית, גרסה ${VERSION}. ${teamOn() ? 'שעות ושכר עוברים לשרת רק אחרי אישור.' : 'המידע נשמר רק בטלפון.'}`)];
 }
 

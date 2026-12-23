@@ -264,3 +264,5 @@ dialog p { color: var(--dim); margin-top: 8px; }
 @media (max-width: 299px) { .tiles { grid-template-columns: 1fr; } .tile { min-height: 0; } .line { grid-template-columns: minmax(0, 1fr) auto; } .line > small { grid-row: 2; } main { padding-inline: 10px; } .time { grid-template-columns: 46px 1fr 8px 1fr 46px; gap: 4px; } }
 @media (max-width: 350px) { .sum-card > strong { font-size: 36px; } .sum-card { padding-inline: 10px; } .tile { padding: 13px; } .tile strong { font-size: 19px; } .hero > strong { font-size: 38px; } .split b { font-size: 16px; } .row-foot { grid-template-columns: auto 80px 1fr; } }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
+.shift .when { display: block; }
+.demo-card .rank { margin-top: 12px; color: var(--dim); font-size: 16px; }

@@ -225,6 +225,7 @@ input[type=time] { font-size: 21px; text-align: center; }
 
 /* ---------- the test mode ---------- */
 #strip { position: sticky; top: 0; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 10px; height: calc(var(--top) + 60px); padding: var(--top) 14px 0; background: repeating-linear-gradient(135deg, #FFD368 0 18px, #F6BE3C 18px 36px); color: #241A00; line-height: 1.2; }
+#strip.next { background: linear-gradient(100deg, #7FE3C4, #BDF3DF); }
 #strip button { flex: none; min-height: 44px; padding: 0 14px; border-radius: 22px; background: #241A00; color: #FFE39A; font-size: 16px; font-weight: 700; }
 .demo header { top: calc(var(--top) + 60px); padding-top: 8px; min-height: 66px; }
 .demo-card { border: 2px dashed var(--gold); } .demo-card .chips { margin-top: 10px; } .demo-card .gap { margin-top: 18px; }

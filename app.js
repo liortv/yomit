@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 13;
+const VERSION = 14;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -358,6 +358,7 @@ function homeScreen() {
 const bossPhone = () => { try { const d = JSON.parse(read(KEY_TEAMLAST)).data; T.data ||= d; return d.me.role === 'manager'; } catch { return false; } };
 /* Chrome tells us when the app can be installed. The iPhone never does, so there we explain how. */
 function installBanner() {
+  if (NEXT) return null; /* the icon belongs to the regular version */
   if (standalone() || (read(KEY_INSTALLED) && !installEvent) || Date.now() - (Number(read(KEY_LATER)) || 0) < 7 * 864e5 || !(installEvent || apple)) return null;
   return h('section', { class: 'card glass alert install' }, h('div', { class: 'top' }, icon('phone'), h('span', {}, h('b', {}, 'להתקין את יומית בטלפון?'), h('small', {}, 'יהיה לה אייקון במסך הבית, כמו כל אפליקציה'))),
     h('div', { class: 'pair' }, h('button', { class: 'btn primary', onclick: install }, 'התקנה'), h('button', { class: 'btn', onclick: () => { write(KEY_LATER, String(Date.now())); draw(true); } }, 'לא עכשיו')));
@@ -407,7 +408,7 @@ function openGuide(kind = phone, preview = false) {
   const win = sheet('יומית במסך הבית', box), forTeam = teamShell || tab === 'sidur', link = forTeam ? teamLink() : null;
   const seen = () => { write(KEY_GUIDE, '1'); write(KEY_LATER, String(Date.now())); };
   const copyLink = async () => {
-    try { await navigator.clipboard.writeText(location.origin + location.pathname + (forTeam ? linkOf(link) : linkCode ? `#k=${linkCode}` : '')); toast('הקישור הועתק'); } catch { toast('ההעתקה לא הצליחה. פתח שוב את הקישור שקיבלת.'); }
+    try { await navigator.clipboard.writeText(baseLink() + (forTeam ? linkOf(link) : linkCode ? `#k=${linkCode}` : '')); toast('הקישור הועתק'); } catch { toast('ההעתקה לא הצליחה. פתח שוב את הקישור שקיבלת.'); }
   };
   guideDraw = () => {
     const own = state.shifts.some((s) => !/^s\d+$/.test(s.id)), last = h('button', { class: 'btn', onclick: () => { seen(); win.close(); } }, 'אחר כך');
@@ -942,7 +943,7 @@ document.addEventListener('pointerdown', (e) => {
   Object.assign(i.style, { width: `${size}px`, height: `${size}px`, left: `${e.clientX - box.left - size / 2}px`, top: `${e.clientY - box.top - size / 2}px` });
   b.append(i); setTimeout(() => i.remove(), 650);
 }, { passive: true });
-window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; write(KEY_INSTALLED, null); guideDraw?.(); if ((ready || teamShell) && ['more', 'home', 'sidur'].includes(tab) && !document.querySelector('dialog[open]') && !document.activeElement?.matches('input')) draw(true); });
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); if (NEXT) return; installEvent = e; write(KEY_INSTALLED, null); guideDraw?.(); if ((ready || teamShell) && ['more', 'home', 'sidur'].includes(tab) && !document.querySelector('dialog[open]') && !document.activeElement?.matches('input')) draw(true); });
 window.addEventListener('appinstalled', () => { installEvent = null; write(KEY_INSTALLED, '1'); toast('האפליקציה הותקנה. היא במסך הבית.'); if (ready || teamShell) draw(true); });
 window.addEventListener('storage', (e) => { if (e.key === KEY && ready && !document.querySelector('dialog[open]')) { load(); draw(true); } });
 
@@ -961,6 +962,7 @@ document.addEventListener('visibilitychange', () => {
 let ready = false;
 async function start() {
   if (DEMO) { startDemo(); return; }
+  if (await otherVersion()) return;
   /* The code leaves the address at once, so it isn't seen or copied by mistake. */
   linkCode = location.hash.match(/^#k=([\w-]{12,20})$/)?.[1];
   const codeKept = linkCode ? write(KEY_CODE, linkCode) : true;
@@ -982,7 +984,7 @@ async function start() {
   /* The shifts are loaded and saved while the password is being typed, so closing the app here loses nothing. */
   const adding = usePendingCode().catch(() => { toast('המשמרות עוד לא נטענו. פתח שוב כשיש אינטרנט.'); return 0; });
   /* The guide comes once. On the iPhone it is before the password, because there the installed app asks for one again. */
-  let guide = !await isInstalled() && read(KEY_GUIDE) === null && phone !== 'other';
+  let guide = !NEXT && !await isInstalled() && read(KEY_GUIDE) === null && phone !== 'other';
   /* Who comes only for the schedule gets it at once, without a password. A phone that has hours on it always opens with the hours. */
   const mine = !isEmpty(state) || !!savedPass() || read(KEY_CODE) !== null || !!linkCode;
   if (fromTeam && !mine) write(KEY_MODE, 'team');

@@ -45,6 +45,7 @@ async function loadTeam(week = T.week) {
   const r = await call('state', { p_token: token, p_week: week, p_app: VERSION });
   if (turn !== T.turn || token !== teamToken()) return; /* a newer question was asked meanwhile */
   if (r.error === 'stopped') { if (DEMO) { T.data = null; T.halted = true; redrawTeam(); } return; }
+  if (NEXT && (r.error === 'out' || (r.status === 'ok' && r.me.role !== 'dev'))) goRegular();
   const back = T.halted; T.halted = false;
   if (r.error === 'out') {
     /* Only the entrance to the shared part is dropped. The hours are not touched. */
@@ -77,6 +78,54 @@ async function act(fn, args, done) {
 }
 setInterval(() => { if (!document.hidden && showing() && teamToken() && !T.busy) loadTeam(); }, 20000);
 window.addEventListener('load', () => document.addEventListener('visibilitychange', () => { if (!document.hidden && showing() && teamToken()) loadTeam(); }));
+
+/* ---------- a new version is first only for the dev ---------- */
+/* The regular version is in the main folder, and the one that waits for an approval is in next/. Both read and write the same data on the phone
+   and talk to the same server, so moving between them moves and deletes nothing. Who is the dev is said by the server. */
+const NEXT = /\/next\/(index\.html)?$/.test(location.pathname), ROOT = location.pathname.replace(/(next\/)?(index\.html)?$/, '');
+const KEY_NEXT = 'yomit.next', KEY_NEXTTRY = 'yomit.nexttry', KEY_NEXTNOTE = 'yomit.nextnote';
+/* The steps of the open windows leave the history first, so the back button does not return to the version that was left. */
+function moveTo(folder, note) {
+  if (DEMO || moveTo.on) return; moveTo.on = true;
+  try { if (note) sessionStorage.setItem(KEY_NEXTNOTE, note); } catch { /* only the note is lost */ }
+  let gone = false; const go = () => { if (!gone) { gone = true; location.replace(ROOT + folder); } };
+  hold = true; clearTimeout(moving); layers.length = 0;
+  if (!depth) { go(); return; }
+  window.addEventListener('popstate', () => setTimeout(go, 0), { once: true }); setTimeout(go, 800); history.go(-depth);
+}
+const goRegular = (note) => { if (DEMO) return; write(KEY_NEXT, null); write(KEY_NEXTTRY, null); moveTo('', note); };
+async function goNext(version) {
+  if (!T.data?.dev || DEMO) return;
+  /* One more copy of the hours, which nothing deletes. */
+  if (!isEmpty(state) && known) await copies('readwrite', (s) => s.put({ saved: Date.now(), shifts: state.shifts.length, text: known }, 'before-next')).catch(() => {});
+  write(KEY_NEXTTRY, null); if (!write(KEY_NEXT, '1')) { toast('לא הצלחתי לשמור בטלפון.'); return; }
+  moveTo('next/', `עברת לגרסה ${version}. רק אתה רואה אותה.`);
+}
+const versionAt = async (folder) => { const r = await fetch(`${ROOT}${folder}sw.js?now=${Date.now()}`, { cache: 'no-store' }); return r.ok ? Number((await r.text()).match(/yomit-(\d+)/)?.[1]) || 0 : 0; };
+const lastRole = () => { try { return teamToken() ? JSON.parse(read(KEY_TEAMLAST)).data.me.role : null; } catch { return null; } };
+/* Runs before anything is shown. True: this page is on its way to the other version. */
+async function otherVersion() {
+  let note = null; try { note = sessionStorage.getItem(KEY_NEXTNOTE); sessionStorage.removeItem(KEY_NEXTNOTE); } catch { /* no note */ }
+  if (note) setTimeout(() => toast(note), 900);
+  if (!NEXT) {
+    if (read(KEY_NEXT) !== '1' || location.hash) return false;
+    const tries = Number(read(KEY_NEXTTRY)) || 0;
+    if (lastRole() !== 'dev' || tries >= 2) { write(KEY_NEXT, null); write(KEY_NEXTTRY, null); if (tries >= 2) setTimeout(() => toast('הגרסה החדשה לא נפתחה, אז חזרת לגרסה הרגילה.'), 900); return false; }
+    if (navigator.onLine === false && !(await caches.keys().catch(() => [])).some((k) => k.startsWith('yomitnext-'))) return false;
+    write(KEY_NEXTTRY, String(tries + 1)); location.replace(`${ROOT}next/`); return true;
+  }
+  const only = 'הגרסה החדשה פתוחה רק למתכנת.', asked = demoAllowed();
+  const may = lastRole() === 'dev' ? 'yes' : await asked;
+  if (may !== 'yes') { goRegular(only); return true; }
+  write(KEY_NEXT, '1');
+  asked.then((x) => { if (x === 'no') goRegular(only); });
+  setTimeout(() => write(KEY_NEXTTRY, null), 3000);
+  /* It was given to everyone: nothing is left to wait for here. */
+  versionAt('').then((live) => { if (live >= VERSION) goRegular(`גרסה ${live} יצאה לכולם.`); }, () => {});
+  document.documentElement.classList.add('demo');
+  document.body.prepend(h('div', { id: 'strip', class: 'next', role: 'note' }, h('b', {}, `גרסה ${VERSION}, רק אצלך`), h('button', { onclick: () => goRegular('חזרת לגרסה הרגילה.') }, 'חזרה לרגילה')));
+  return false;
+}
 
 /* ---------- the app is stopped ---------- */
 /* The server is what stops: from that moment it answers only the dev. Here every open app asks it every two seconds, so the screen changes too. */
@@ -138,7 +187,7 @@ function takeTeamLink(hash) {
 }
 const teamLink = () => { try { const l = JSON.parse(read(KEY_TEAMLINK)); return l && typeof l.code === 'string' && typeof l.name === 'string' ? l : null; } catch { return null; } };
 const linkOf = (l) => (DEMO ? '#demo' : l?.code ? `#t=${l.code}&n=${encodeURIComponent(l.name)}` : '#t');
-const baseLink = () => location.origin + location.pathname;
+const baseLink = () => location.origin + ROOT; /* also from the new version, everyone gets the address of the regular one */
 const niceCode = (c) => c.replace(/-/g, '').replace(c.replace(/-/g, '').length === 9 ? /(.{3})(?=.)/g : /(.{4})(?=.)/g, '$1-');
 
 /* ---------- first screens ---------- */
@@ -230,6 +279,7 @@ async function leaveTeam() {
   if (r.error) leaveLater(token);
   for (const k of [KEY_TEAM, KEY_TEAMLAST, KEY_TEAMLINK, KEY_NEWTOKEN]) write(k, null);
   T.turn++; T.data = null; T.week = null; T.note = ''; T.offline = '';
+  if (NEXT && !DEMO) { goRegular('התנתקת מהחשבון'); return; }
   /* From the settings to the entrance of the schedule. In the full app the step before it is the main screen. */
   if (tab === 'more' && teamShell) { const l = layers.findLast((x) => x.screen); tab = 'sidur'; dropLayer(l); draw(); }
   else if (tab === 'more') { for (const l of layers.filter((x) => x.screen)) layers.splice(layers.indexOf(l), 1); tab = 'home'; go('sidur'); }
@@ -445,13 +495,31 @@ function editGroup(g, done) {
 
 /* ---------- only the dev ---------- */
 const NEED_SERVER = 13; /* the version of setup.sql that this app needs */
-const HISTORY = ['13: כל המשתמשים, מכשיר אחד לכל קוד, ועצירת האפליקציה', '12: התנתקות מהחשבון בהגדרות', '11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
+const HISTORY = ['14: גרסה חדשה יוצאת קודם רק למתכנת', '13: כל המשתמשים, מכשיר אחד לכל קוד, ועצירת האפליקציה', '12: התנתקות מהחשבון בהגדרות', '11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
 const startApp = async () => { if (await act('power', { p_stop: false }, 'האפליקציה חזרה לכולם')) draw(true); };
 async function stopApp() {
   if (await ask('בטוח שאתה רוצה לעצור את האפליקציה לכולם?', 'כל השאר יראו רק "האפליקציה בתחזוקה קצרה, נחזור בקרוב". אתה ממשיך להיכנס. שום דבר לא נמחק.', 'כן, לעצור', true)) await act('power', { p_stop: true }, 'האפליקציה נעצרה לכולם');
 }
-function openDev() {  const box = h('div', {}), when = (t) => (t ? `${dayName(t.slice(0, 10))}, ${t.slice(11, 16)}` : 'עוד לא');
-  let live = 'בודק...';
+/* What everyone has, what waits for the dev, and the way between them. */
+function openVersions() {
+  const box = h('div', {}); let live = null, next = null, failed = false;
+  const fill = () => {
+    const d = T.data?.dev; if (!d) { win.close(); return; }
+    const waits = next > live, text = (v) => (failed ? 'לא נבדק' : v === null ? 'בודק...' : String(v || 'אין'));
+    box.replaceChildren(h('section', { class: 'card glass' }, h('h2', {}, `אצלך עכשיו: גרסה ${VERSION}`), h('p', {}, NEXT ? 'זו הגרסה החדשה. רק אתה רואה אותה.' : 'זו הגרסה הרגילה, כמו אצל כולם.'),
+      line('אצל כולם', '', text(live)), line('חדשה, רק לך', '', text(waits || next === null ? next : 0)),
+      DEMO ? null : NEXT ? h('button', { class: 'btn primary', onclick: () => goRegular('חזרת לגרסה הרגילה.') }, 'חזרה לגרסה הרגילה') : waits ? h('button', { class: 'btn primary', onclick: () => goNext(next) }, `מעבר לגרסה ${next}`) : null,
+      h('p', {}, 'המעבר לא מוחק כלום. המשמרות, העובדים והקודים הם אותם דברים בשתי הגרסאות, אז מה שתשנה בגרסה החדשה ישתנה באמת.')),
+    NEXT ? h('section', { class: 'card glass' }, h('h2', {}, 'סיימת לבדוק?'), h('p', {}, 'הכול טוב: כתוב ל-Claude "תוציא את הגרסה לכולם".'), h('p', {}, 'יש תקלה: כתוב ל-Claude מה לא עובד. התיקון יגיע שוב קודם רק אליך.')) : '',
+    h('section', { class: 'card glass' }, h('h2', {}, 'מי באיזו גרסה'), d.phones.map((p) => line(p.name, p.label, p.app ? `גרסה ${p.app}` : 'לא ידוע')), line('השרת', d.server < NEED_SERVER ? 'כדאי להריץ שוב את setup.sql' : '', String(d.server))),
+    h('section', { class: 'card glass' }, h('details', {}, h('summary', {}, 'מה היה בכל גרסה'), HISTORY.map((t) => h('p', {}, t)))));
+  };
+  const win = sheet('גרסאות', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  fill();
+  Promise.all([versionAt(''), versionAt('next/')]).then((v) => { [live, next] = v; }, () => { failed = true; }).then(() => { if (win.el.isConnected) fill(); });
+}
+function openDev() {
+  const box = h('div', {}), when = (t) => (t ? `${dayName(t.slice(0, 10))}, ${t.slice(11, 16)}` : 'עוד לא');
   const fill = () => {
     const d = T.data?.dev; if (!d) { win.close(); return; }
     const boss = T.data.people.find((p) => p.role === 'manager'), can = T.data.people.filter((p) => !isTop(p.role)), pick = h('select', { id: 'd-boss' }, h('option', { value: '' }, 'לבחור מנהל אחר...'), can.map((p) => h('option', { value: p.id }, p.name)));
@@ -466,14 +534,12 @@ function openDev() {  const box = h('div', {}), when = (t) => (t ? `${dayName(t.
         d.server < 13 ? h('p', {}, why('old')) : d.stopped ? h('button', { class: 'btn primary', onclick: async () => { await startApp(); fill(); } }, 'החזרת האפליקציה') : h('button', { class: 'btn danger', onclick: async () => { await stopApp(); fill(); } }, 'עצירת האפליקציה')),
       DEMO ? '' : h('section', { class: 'card glass' }, h('h2', {}, 'מצב בדיקה'), h('p', {}, 'עולם מוכן עם בוטים, שתי קבוצות ושבועיים של משמרות, שעות, שכר וטיפים. לא נוגע בעובדים האמיתיים, ולא נשמר בשרת.'), h('button', { class: 'btn primary', onclick: enterDemo }, 'לפתוח את עולם הבדיקה')),
       h('section', { class: 'card glass' }, h('h2', {}, 'המנהל'), h('p', {}, boss ? `המנהל עכשיו: ${boss.name}. רק אתה יכול להחליף אותו.` : 'אין עכשיו מנהל.'), pick, h('button', { class: 'btn', onclick: appoint }, 'למנות למנהל')),
-      h('section', { class: 'card glass' }, h('h2', {}, 'גרסאות'), line('הטלפון הזה', '', String(VERSION)), line('באתר', '', live), line('השרת', d.server < NEED_SERVER ? 'כדאי להריץ שוב את setup.sql' : '', String(d.server)), d.phones.map((p) => line(p.name, p.label, p.app ? `גרסה ${p.app}` : 'לא ידוע')),
-        h('details', {}, h('summary', {}, 'מה היה בכל גרסה'), HISTORY.map((t) => h('p', {}, t)))),
+      h('section', { class: 'card glass' }, h('h2', {}, 'גרסאות'), h('p', {}, `אצלך עכשיו גרסה ${VERSION}${NEXT ? ', החדשה' : ''}. גרסה חדשה מגיעה קודם רק אליך.`), h('button', { class: 'btn primary', onclick: openVersions }, 'גרסאות')),
       h('section', { class: 'card glass' }, h('h2', {}, 'השרת'), line('גיבוי אחרון', '', when(d.backup)), line('ביקור אחרון נגד הירדמות', '', when(d.visit))),
       h('section', { class: 'card glass' }, h('h2', {}, 'כלים'), h('button', { class: 'btn', onclick: openCheck }, 'בדיקת אבטחה'), teamShell ? null : h('button', { class: 'btn', onclick: () => { win.close(); go('more', openDev); } }, 'הגדרות הטלפון הזה')));
   };
   const win = sheet('מתכנת', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
   fill();
-  fetch(`sw.js?now=${Date.now()}`, { cache: 'no-store' }).then((r) => r.text()).then((x) => { live = x.match(/yomit-(\d+)/)?.[1] || 'לא ידוע'; }, () => { live = 'לא נבדק'; }).then(() => { if (win.el.isConnected) fill(); });
 }
 async function openRestore() {
   const r = await act('backups', {});

@@ -280,3 +280,4 @@ dialog p { color: var(--dim); margin-top: 8px; }
 .shift .when { display: block; }
 .demo-card .rank { margin-top: 12px; color: var(--dim); font-size: 16px; }
 .demo-card .btn[aria-pressed=true] { background: var(--main); border-color: var(--mint); color: #fff; }
+.item.danger { color: #FFC7BF; } .item:disabled { opacity: .55; } .row.user > .item.more { margin-top: 10px; border-top: 1px solid var(--line); }

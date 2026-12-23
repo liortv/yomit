@@ -4,10 +4,11 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { harness } from './harness.mjs';
 
 const here = import.meta.dirname, root = process.env.GITHUB_WORKSPACE || here;
-const first = await harness(PGlite, await readFile(join(here, 'setup.sql'), 'utf8'));
+const first = await harness(PGlite, await readFile(join(here, 'setup.sql'), 'utf8'), pgcrypto);
 /* attack.js is written for a page, so it is given a window. A global one would make the database think that it is in a browser. */
 const attack = new Function('window', await readFile(join(here, 'attack.js'), 'utf8') + '\n;return attack;')(globalThis);
 const { list, failed } = await attack(first[0], first[1]);

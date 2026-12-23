@@ -1,0 +1,30 @@
+# Visits the free Supabase project every two days, so it is not put to sleep.
+# There is no password or secret here: the address and the public key are read from team.js, where the app has them.
+name: keep-awake
+on:
+  schedule:
+    - cron: '23 4 */2 * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+jobs:
+  visit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Visit the server
+        run: |
+          url=$(sed -n "s/^const SERVER = { url: '\([^']*\)', key: '[^']*' };.*/\1/p" team.js)
+          key=$(sed -n "s/^const SERVER = { url: '[^']*', key: '\([^']*\)' };.*/\1/p" team.js)
+          if [ -z "$url" ]; then echo "::notice::The server is not connected yet, so there is nothing to visit."; exit 0; fi
+          case "$key" in sb_publishable_*) ;; *) echo "::error::The key in team.js is not a public one."; exit 1;; esac
+          answer=$(curl -sS --fail-with-body --retry 5 --retry-all-errors --retry-delay 20 --max-time 60 -X POST "$url/rest/v1/rpc/yomit_ping" -H "apikey: $key" -H 'Content-Type: application/json' -d '{}')
+          echo "$answer" | grep -q '"ok": *true' && echo "The server is awake."
+      # GitHub stops timers in a public project after 60 days without changes. Switching them on again starts the count over.
+      - name: Keep the timers on
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in keep-awake.yml security.yml; do gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$f/enable" && echo "$f is on"; done

@@ -1,8 +1,9 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 3;
+const VERSION = 4;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
+const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
 const KEY_CODE = 'yomit.code', KEY_NOCODE = 'yomit.nocode';
 const RATE = 45;
 const MONTHS = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני', 'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר'];
@@ -13,6 +14,7 @@ const ICONS = {
   sum: 'M4 20V10M10 20V4M16 20v-7M22 20H2',
   team: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21c0-4 3-6 7-6s7 2 7 6M17 4a4 4 0 0 1 0 7M18 15c3 .6 4 3 4 6',
   more: 'M4 7h9M19 7h1M4 17h1M11 17h9M16 4v6M8 14v6', phone: 'M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM12 7v7M9 11.500l3 3 3-3',
+  share: 'M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2', addbox: 'M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3zM12 8v8M8 12h8', dots: 'M12 5v.01M12 12v.01M12 19v.01',
   pin: 'M12 21s7-6 7-12a7 7 0 0 0-14 0c0 6 7 12 7 12zM12 11.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z',
   plus: 'M12 5v14M5 12h14', trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
   right: 'M9 5l7 7-7 7', left: 'M15 5l-7 7 7 7', edit: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3', bell: 'M12 4l9 16H3zM12 10v4M12 17v.01',
@@ -334,17 +336,73 @@ function homeScreen() {
 }
 /* Chrome tells us when the app can be installed. The iPhone never does, so there we explain how. */
 function installBanner() {
-  if (standalone() || Date.now() - (Number(read(KEY_LATER)) || 0) < 7 * 864e5 || !(installEvent || apple)) return null;
+  if (standalone() || (read(KEY_INSTALLED) && !installEvent) || Date.now() - (Number(read(KEY_LATER)) || 0) < 7 * 864e5 || !(installEvent || apple)) return null;
   return h('section', { class: 'card glass alert install' }, h('div', { class: 'top' }, icon('phone'), h('span', {}, h('b', {}, 'להתקין את יומית בטלפון?'), h('small', {}, 'יהיה לה אייקון במסך הבית, כמו כל אפליקציה'))),
     h('div', { class: 'pair' }, h('button', { class: 'btn primary', onclick: install }, 'התקנה'), h('button', { class: 'btn', onclick: () => { write(KEY_LATER, String(Date.now())); draw(true); } }, 'לא עכשיו')));
 }
+/* Returns true if the person agreed to install. */
 async function install() {
-  if (!installEvent) { const win = sheet('התקנה במסך הבית', h('div', {}, installSteps(), h('button', { class: 'btn primary', onclick: () => win.close() }, 'הבנתי'))); return; }
+  if (!installEvent) { openGuide(); return false; }
   const e = installEvent; installEvent = null;
-  try { await e.prompt(); const { outcome } = await e.userChoice; if (outcome !== 'accepted') write(KEY_LATER, String(Date.now())); } catch { toast('ההתקנה לא נפתחה. אפשר להתקין מהתפריט של כרום.'); }
-  draw(true);
+  let yes = false;
+  try { await e.prompt(); yes = (await e.userChoice).outcome === 'accepted'; if (!yes) write(KEY_LATER, String(Date.now())); } catch { toast('ההתקנה לא נפתחה. אפשר להתקין מהתפריט של כרום.'); }
+  if (ready) draw(true);
+  return yes;
 }
-const installSteps = () => h('ol', { class: 'steps' }, ...(apple ? ['פתח את הקישור בספארי', 'לחץ על כפתור השיתוף', 'בחר "הוסף למסך הבית"'] : ['פתח את הקישור בכרום', 'לחץ על שלוש הנקודות למעלה', 'בחר "הוספה למסך הבית" או "התקנת האפליקציה"']).map((t) => h('li', {}, t)));
+
+/* ---------- how to install ---------- */
+const agent = navigator.userAgent;
+const phone = apple ? 'iphone' : /Android/.test(agent) ? 'android' : 'other';
+/* Pages that open inside other apps, and other browsers, can't always install, and each keeps its own shifts. */
+const wrongBrowser = phone === 'iphone' ? /CriOS|FxiOS|EdgiOS|OPiOS|GSA|FBAN|FBAV|Instagram|Line\//.test(agent) || !/Safari/.test(agent)
+  : phone === 'android' && (/SamsungBrowser|Firefox|EdgA|OPR|; wv\)|FBAN|FBAV|Instagram/.test(agent) || !/Chrome/.test(agent));
+let linkCode = null, guideDraw = null;
+async function isInstalled() {
+  if (standalone()) { write(KEY_INSTALLED, '1'); return true; }
+  if (read(KEY_INSTALLED) && !installEvent) return true;
+  if (!navigator.getInstalledRelatedApps) return false;
+  try { return (await Promise.race([navigator.getInstalledRelatedApps(), new Promise((r) => setTimeout(() => r([]), 1200))])).length > 0; } catch { return false; }
+}
+/* Small drawings of what is seen on the phone. The place to press has a pulsing ring. */
+const ghost = (n) => Array.from({ length: n }, () => h('i', { class: 'ghost' }));
+const drawing = (...kids) => h('div', { class: 'drawing', 'aria-hidden': 'true' }, ...kids);
+const step = (n, text, more, pic) => h('li', { class: 'step' }, h('b', { class: 'num' }, String(n)), h('div', {}, h('strong', {}, text), more ? h('small', {}, more) : null, pic));
+function guideSteps(kind) {
+  /* Chrome puts the three dots on the left when the phone is in Hebrew or Arabic, and on the right in other languages. */
+  const dir = /^(he|iw|ar|fa)/i.test(navigator.language) ? 'rtl' : 'ltr';
+  if (kind === 'iphone') return [
+    step(1, 'לחץ על כפתור השיתוף', 'ריבוע עם חץ למעלה, בתחתית המסך. לא רואה אותו? לחץ קודם על שלוש הנקודות.', drawing(h('div', { class: 'page' }, ghost(2)), h('div', { class: 'bar bottom' }, icon('right'), icon('left'), h('span', { class: 'press-here' }, icon('share')), icon('days')))),
+    step(2, 'בחר "הוסף למסך הבית"', 'אם לא רואים, גלול קצת למטה.', drawing(h('div', { class: 'menu' }, ghost(1), h('span', { class: 'press-here row-here' }, 'הוסף למסך הבית', icon('addbox')), ghost(1)))),
+    step(3, 'לחץ "הוסף" למעלה', 'האייקון של יומית יופיע במסך הבית.', drawing(h('div', { class: 'bar', dir }, h('i', { class: 'ghost' }), h('span', { class: 'press-here word' }, 'הוסף')), h('div', { class: 'page app' }, h('img', { src: 'icon-192.png', alt: '', width: '46', height: '46' }), 'יומית')))];
+  return [
+    step(1, 'לחץ על שלוש הנקודות', 'למעלה, בפינה של כרום.', drawing(h('div', { class: 'bar', dir }, h('i', { class: 'address', dir: 'ltr' }, 'liortv.github.io'), h('span', { class: 'press-here' }, icon('dots'))), h('div', { class: 'page' }, ghost(2)))),
+    step(2, 'בחר "הוסף למסך הבית"', 'לפעמים כתוב "התקנת האפליקציה".', drawing(h('div', { class: 'menu' }, ghost(1), h('span', { class: 'press-here row-here' }, icon('phone'), 'הוסף למסך הבית'), ghost(1)))),
+    step(3, 'לחץ "התקנה"', 'האייקון של יומית יופיע במסך הבית.', drawing(h('div', { class: 'page app' }, h('img', { src: 'icon-192.png', alt: '', width: '46', height: '46' }), 'יומית', h('span', { class: 'press-here word' }, 'התקנה'))))];
+}
+/* Shown on the first visit, and from the settings. The promise ends when the window is closed. */
+function openGuide(kind = phone) {
+  const box = h('div', {});
+  const win = sheet('יומית במסך הבית', box);
+  const seen = () => { write(KEY_GUIDE, '1'); write(KEY_LATER, String(Date.now())); };
+  const copyLink = async () => {
+    try { await navigator.clipboard.writeText(location.origin + location.pathname + (linkCode ? `#k=${linkCode}` : '')); toast('הקישור הועתק'); } catch { toast('ההעתקה לא הצליחה. פתח שוב את הקישור שקיבלת.'); }
+  };
+  guideDraw = () => {
+    const own = state.shifts.some((s) => !/^s\d+$/.test(s.id)), last = h('button', { class: 'btn', onclick: () => { seen(); win.close(); } }, 'אחר כך');
+    const top = h('div', { class: 'guide-top' }, h('img', { src: 'icon-192.png', alt: '', width: '72', height: '72' }), h('p', {}, 'ככה יומית נפתחת בלחיצה אחת, כמו כל אפליקציה בטלפון.'));
+    const parts = standalone() ? [h('p', { class: 'fine' }, 'יומית כבר מותקנת בטלפון הזה.')]
+      : installEvent ? [h('button', { class: 'btn primary big', onclick: async () => { seen(); if (await install()) win.close(); else guideDraw?.(); } }, 'התקן')]
+      : kind === 'other' ? [h('p', { class: 'fine' }, 'פתח את הקישור בטלפון, ושם יופיע ההסבר המתאים.')]
+      : [wrongBrowser && kind === phone ? h('div', { class: 'check' }, h('b', {}, kind === 'iphone' ? 'קודם פותחים בספארי' : 'קודם פותחים בכרום'), h('p', {}, kind === 'iphone' ? 'העתק את הקישור, פתח את ספארי והדבק אותו למעלה.' : 'העתק את הקישור, פתח את כרום והדבק אותו למעלה.'), h('button', { class: 'btn primary', onclick: copyLink }, 'העתקת הקישור')) : null,
+        h('ol', { class: 'guide' }, ...guideSteps(kind)),
+        /* The iPhone gives the installed app a storage of its own, so it has to be opened with the code once more. */
+        kind === 'iphone' ? h('div', { class: 'check' }, h('b', {}, 'בפתיחה הראשונה מהאייקון'), h('p', {}, 'באייפון האפליקציה שבמסך הבית מתחילה מחדש: בוחרים סיסמה ומקלידים את הקוד', linkCode ? ':' : ' שבסוף הקישור.'), linkCode ? h('p', { class: 'code', dir: 'ltr' }, linkCode) : null,
+          own ? h('p', {}, 'משמרות שהוספת כאן לא עוברות לבד. עשה קודם גיבוי בהגדרות, ושחזר אותו באפליקציה.') : null) : null];
+    box.replaceChildren(...[top, ...parts, last].filter(Boolean));
+  };
+  guideDraw();
+  return new Promise((done) => win.el.addEventListener('close', () => { guideDraw = null; seen(); if (ready && !document.querySelector('dialog[open]')) draw(true); done(); }));
+}
 
 const monthBar = () => h('div', { class: 'month glass' },
   h('button', { 'aria-label': 'החודש הקודם', onclick: () => { month = moveMonth(month, -1); draw(); } }, icon('right')),
@@ -435,8 +493,9 @@ function moreScreen() {
       h('button', { class: 'item', role: 'switch', 'aria-checked': String(always), onclick: () => { write(KEY_ALWAYS, always ? null : '1'); draw(true); } },
         h('span', {}, 'לבקש סיסמה בכל כניסה', h('small', {}, always ? 'פועל' : 'כבוי. הטלפון זוכר את הסיסמה')), h('i', { class: 'switch' })),
       h('button', { class: 'btn', onclick: changePass }, 'שינוי הסיסמה')),
-    standalone() ? null : h('section', { class: 'card glass' }, h('h2', {}, 'התקנה במסך הבית'),
-      installEvent ? h('button', { class: 'btn primary', onclick: install }, 'התקנת האפליקציה') : installSteps()),
+    h('section', { class: 'card glass' }, h('h2', {}, 'התקנה במסך הבית'),
+      installEvent && !standalone() ? h('button', { class: 'btn primary', onclick: install }, 'התקנת האפליקציה') : null,
+      h('button', { class: 'btn', onclick: () => openGuide() }, 'איך להתקין')),
     h('section', { class: 'card glass' }, h('h2', {}, 'המשמרות מדצמבר'), h('p', {}, 'אם חסרות משמרות מההתחלה, אפשר להחזיר אותן עם הקוד שבסוף הקישור.'), h('button', { class: 'btn', onclick: openCode }, 'להחזיר עם קוד')),
     h('p', { class: 'version' }, `יומית, גרסה ${VERSION}. המידע נשמר רק בטלפון.`)];
 }
@@ -856,8 +915,8 @@ document.addEventListener('pointerdown', (e) => {
   Object.assign(i.style, { width: `${size}px`, height: `${size}px`, left: `${e.clientX - box.left - size / 2}px`, top: `${e.clientY - box.top - size / 2}px` });
   b.append(i); setTimeout(() => i.remove(), 650);
 }, { passive: true });
-window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; if (ready && (tab === 'more' || tab === 'home')) draw(true); });
-window.addEventListener('appinstalled', () => { installEvent = null; toast('האפליקציה הותקנה. היא במסך הבית.'); if (ready) draw(true); });
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; write(KEY_INSTALLED, null); guideDraw?.(); if (ready && (tab === 'more' || tab === 'home')) draw(true); });
+window.addEventListener('appinstalled', () => { installEvent = null; write(KEY_INSTALLED, '1'); toast('האפליקציה הותקנה. היא במסך הבית.'); if (ready) draw(true); });
 window.addEventListener('storage', (e) => { if (e.key === KEY && ready && !document.querySelector('dialog[open]')) { load(); draw(true); } });
 
 /* Coming back to the app: a new day needs a new summary, and there may be a new version. */
@@ -875,7 +934,7 @@ document.addEventListener('visibilitychange', () => {
 let ready = false;
 async function start() {
   /* The code leaves the address at once, so it isn't seen or copied by mistake. */
-  const linkCode = location.hash.match(/^#k=([\w-]{12,20})$/)?.[1];
+  linkCode = location.hash.match(/^#k=([\w-]{12,20})$/)?.[1];
   const codeKept = linkCode ? write(KEY_CODE, linkCode) : true;
   if (location.hash && codeKept) history.replaceState(history.state, '', location.pathname);
   sync();
@@ -889,10 +948,14 @@ async function start() {
   }
   /* The shifts are loaded and saved while the password is being typed, so closing the app here loses nothing. */
   const adding = usePendingCode().catch(() => { toast('המשמרות עוד לא נטענו. פתח שוב כשיש אינטרנט.'); return 0; });
+  /* The guide comes once. On the iPhone it is before the password, because there the installed app asks for one again. */
+  const guide = !await isInstalled() && read(KEY_GUIDE) === null && phone !== 'other';
+  if (guide && apple) await openGuide();
   if (!savedPass() || read(KEY_PASSOK) !== '1' || read(KEY_ALWAYS) === '1') await lockScreen();
   ready = true; draw();
   const pending = read(KEY_CODE) !== null, added = await adding;
   if (added) { draw(true); toast(`נטענו ${added} משמרות`); }
+  if (guide && !apple) await openGuide();
   if (fresh && !pending) openCode();
   else if (read(KEY_DRAFT)) resumeDraft();
   navigator.storage?.persist?.().catch(() => {});

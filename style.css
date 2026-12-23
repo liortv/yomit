@@ -91,6 +91,24 @@ main.still > * { animation: none; }
 .install > .top { justify-content: flex-start; } .install svg { width: 40px; height: 40px; flex: none; color: var(--gold); }
 .install small { display: block; color: var(--dim); font-size: 16px; }
 
+/* ---------- how to install ---------- */
+.guide-top { display: flex; align-items: center; gap: 14px; margin-top: 8px; } .guide-top img { border-radius: 19px; } .guide-top p { margin: 0; color: var(--text); }
+.guide { list-style: none; padding: 0; }
+.step { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 12px; margin-top: 16px; }
+.num { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; background: var(--gold); color: #241A00; font-size: 21px; }
+.step strong { display: block; font-size: 20px; line-height: 1.3; } .step small { display: block; color: var(--dim); font-size: 16px; }
+.drawing { margin-top: 10px; border-radius: 18px; overflow: hidden; background: #F4F7F6; color: #33413D; border: 1px solid var(--edge); font-size: 16px; }
+.drawing .bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 12px; background: #DDE6E3; }
+.drawing .page { padding: 14px; } .drawing .menu { padding: 12px 14px; }
+.ghost { display: block; height: 10px; border-radius: 5px; background: #CAD5D1; } .bar > .ghost { width: 42%; } .page > .ghost:nth-child(2) { width: 65%; margin-top: 9px; }
+.address { flex: 1; min-width: 0; padding: 5px 14px; border-radius: 16px; background: #fff; font-style: normal; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app { display: flex; align-items: center; gap: 12px; font-weight: 700; } .app img { border-radius: 12px; } .app .word { margin-inline-start: auto; }
+.press-here { position: relative; display: grid; place-items: center; min-width: 42px; height: 42px; border-radius: 21px; background: #FFD368; color: #241A00; font-weight: 700; animation: ring 1.6s ease-out infinite; }
+.press-here.word { padding: 0 16px; } .press-here.row-here { display: flex; justify-content: flex-start; gap: 10px; height: 46px; margin: 11px 0; padding: 0 14px; border-radius: 13px; }
+@keyframes ring { from { box-shadow: 0 0 0 0 rgb(224 150 0 / .75); } to { box-shadow: 0 0 0 13px rgb(224 150 0 / 0); } }
+.code { font-size: 24px; font-weight: 700; text-align: center; letter-spacing: 1px; -webkit-user-select: text; user-select: text; }
+.fine { font-size: 19px; }
+
 /* ---------- password ---------- */
 #lock { position: fixed; inset: 0; z-index: 20; overflow-y: auto; padding: calc(var(--top) + 7vh) 22px calc(var(--bottom) + var(--kb, 0px) + 24px); text-align: center;
   background: radial-gradient(75vmax 60vmax at 105% -5%, #18765B, transparent 62%), radial-gradient(55vmax 50vmax at -15% 60%, #4A4420, transparent 62%), var(--deep); transition: opacity .32s, transform .32s; }

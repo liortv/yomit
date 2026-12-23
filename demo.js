@@ -5,7 +5,7 @@
    read() and write() use FAKE, the hours are never opened, and fetch is switched off. */
 const DEMO = location.hash === '#demo';
 const FAKE = new Map();
-const B = { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], mine: {}, phones: [], codes: {}, on: true, sneak: false, tools: false, news: [], n: 0 };
+const B = { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], mine: {}, phones: [], codes: {}, on: true, sneak: false, tools: false, news: [], n: 0 };
 if (DEMO) window.fetch = () => Promise.reject(new TypeError('demo'));
 
 const demoToken = () => hex(crypto.getRandomValues(new Uint8Array(32)));
@@ -67,8 +67,32 @@ const DEMO_ALL = {
 const DEMO_WORKER = {
   pick({ p_shift }, me) { if (B.sneak) demoSneak(p_shift, me.id); return demoTake(p_shift, me.id, false); },
   unpick: ({ p_shift }, me) => demoDrop(p_shift, me.id),
+  /* The manager gets every row, and a worker only the rows of that worker. On the real server the database itself does this. */
+  pay({ p_month }, me) {
+    const m = p_month.slice(0, 7), boss = me.role === 'manager';
+    return { ok: true, role: me.role, month: `${m}-01`, rows: B.hours.filter((x) => x.day.startsWith(m) && (boss || x.person === me.id)).sort((a, b) => a.day.localeCompare(b.day)).map(({ source, ...x }) => ({ id: source, ...x })), tips: boss ? B.tips.filter((t) => t.day.startsWith(m) && t.amount) : [] };
+  },
 };
+const demoShape = (shift) => JSON.stringify([B.tips.find((t) => t.shift === shift)?.amount, B.hours.filter((x) => x.shift === shift).map((x) => [x.source, x.min, x.person]).sort()]);
 const DEMO_BOSS = {
+  hours_save({ p_rows, p_tips, p_remove }) {
+    const shifts = [...new Set([...p_rows, ...p_tips].map((x) => x.shift).concat(p_remove.map((k) => k.split('/')[0])))], was = shifts.map(demoShape);
+    for (const r of p_rows) { const old = B.hours.find((x) => x.source === r.source); if (old) Object.assign(old, r); else B.hours.push({ ...r, tip: null }); }
+    for (const t of p_tips) { B.tips = B.tips.filter((x) => x.shift !== t.shift); B.tips.push({ ...t }); }
+    B.hours = B.hours.filter((x) => !p_remove.includes(x.source));
+    shifts.forEach((s, i) => { if (demoShape(s) !== was[i]) for (const x of B.hours) if (x.shift === s) x.tip = null; });
+    return { ok: true, n: B.hours.length };
+  },
+  tip_split({ p_shift, p_parts }) {
+    const t = B.tips.find((x) => x.shift === p_shift); if (!t) return { error: 'gone' };
+    if (Object.values(p_parts).reduce((a, b) => a + b, 0) > t.amount) return { error: 'toomuch' };
+    for (const x of B.hours) if (x.shift === p_shift) x.tip = p_parts[x.source] || 0; return { ok: true };
+  },
+  move({ p_from, p_to, p_person }) {
+    const was = B.picks; if (!was.some((k) => k.shift === p_from && k.person === p_person)) return { error: 'gone' };
+    B.picks = was.filter((k) => k.shift !== p_from || k.person !== p_person);
+    const r = demoTake(p_to, p_person, true); if (r.error) B.picks = was; return r;
+  },
   assign({ p_shift, p_person, p_on }) { if (p_on) return demoTake(p_shift, p_person, true); B.picks = B.picks.filter((k) => k.shift !== p_shift || k.person !== p_person); return { ok: true }; },
   shift_save({ p_id, p_day, p_starts, p_ends, p_title, p_need }) {
     if (!p_starts || !p_ends || p_starts === p_ends || p_need < 1 || p_need > 30) return { error: 'bad' };
@@ -176,6 +200,15 @@ function demoTick() {
   if (!T.busy) loadTeam();
 }
 
+/* A worker who tries to be clever. It asks the pretend server the same questions that a real thief would ask. */
+async function demoSteal() {
+  const me = personOf(demoMe()), other = B.people.find((p) => p.bot && p.active && p.id !== me.id), t = teamToken(), month1 = { p_token: t, p_month: `${today().slice(0, 7)}-01` };
+  const got = await call('pay', month1), change = await call('hours_save', { p_token: t, p_rows: B.hours.filter((x) => x.person === other.id).slice(0, 1).map((x) => ({ ...x, rate: 100 })), p_tips: [], p_remove: [] }), move = await call('assign', { p_token: t, p_shift: B.shifts[0].id, p_person: other.id, p_on: false });
+  const row = (text, good) => h('div', { class: `line proof ${good ? '' : 'bad'}` }, h('span', {}, text), h('b', {}, good ? '✓ נחסם' : '✗ נכשל'));
+  const win = sheet(`${me.name} מנסה לרמות`, h('div', {}, row(`לראות את השכר של ${other.name}`, got.error || !got.rows.some((x) => x.person !== me.id)), row('לראות את הטיפים של כולם', got.error || !got.tips.length), row(`להוריד את השכר של ${other.name}`, change.error), row(`להסיר את ${other.name} ממשמרת`, move.error),
+    h('p', {}, got.error ? 'הטלפון הזה לא מחובר, ולכן לא קיבל כלום.' : `השרת החזיר רק ${got.rows.length} שורות, וכולן של ${me.name}.`), h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+}
+
 /* ---------- being someone else ---------- */
 function demoBe(person, token = B.mine[person.id]) {
   /* A worker without a phone in the app gets the message from the manager, so the name and the code are filled in. */
@@ -196,12 +229,13 @@ function demoPanel() {
   newsBox.el = h('ul', { class: 'news', 'aria-live': 'off' }, B.news.map((t) => h('li', {}, t)));
   const extra = phones.some((x) => x.token === now);
   return h('section', { class: 'card glass demo-card' }, h('h2', {}, 'מי אני עכשיו?'),
-    h('div', { class: 'chips' }, B.people.filter((p) => p.active).map((p) => chip(p.role === 'manager' ? 'אני מנהל' : p.name, me?.id === p.id && !extra, () => demoBe(p))),
+    h('div', { class: 'chips' }, B.people.filter((p) => p.active).map((p) => chip(p.role === 'manager' ? 'אבא (מנהל)' : p.name, me?.id === p.id && !extra, () => demoBe(p))),
       phones.map((x) => chip(`${personOf(x.person).name}, טלפון חדש`, x.token === now, () => demoBe(personOf(x.person), x.token)))),
     h('h2', { class: 'gap' }, 'מה הבוטים עושים'), newsBox.el,
     h('details', { open: B.tools, ontoggle: (e) => { B.tools = e.target.open; } }, h('summary', {}, 'דברים לנסות'), h('div', { class: 'chips' }, chip(B.on ? 'לעצור את הבוטים' : 'להפעיל את הבוטים', false, () => { B.on = !B.on; draw(true); }),
       chip('שניים על אותו מקום', false, () => { const t = demoRace(); toast(t || 'אין עכשיו משמרת מתאימה. פתח שבוע או הוסף משמרת.'); loadTeam(); }),
       me?.role === 'worker' ? chip('שבוט יקדים אותי', B.sneak, () => { B.sneak = !B.sneak; draw(true); if (B.sneak) toast('עכשיו לחץ "אני רוצה לעבוד". בוט ילחץ רגע לפניך.'); }) : null,
+      me?.role === 'worker' ? chip('לנסות לראות שכר של אחר', false, demoSteal) : null,
       chip('טלפון חדש מנסה להיכנס', false, () => { const p = me?.role === 'worker' ? me : oneOf(B.people.filter((x) => x.bot && x.active)); if (p) { demoNewPhone(p); toast(`טלפון חדש של ${p.name} מחכה לאישור`); } }),
       chip('מדריך התקנה: סמסונג', false, () => openGuide('android', true)), chip('מדריך התקנה: אייפון', false, () => openGuide('iphone', true)))));
 }
@@ -210,7 +244,7 @@ function demoPanel() {
 function leaveDemo() { history.replaceState(null, '', location.pathname); location.reload(); }
 function startDemo() {
   const add = (name, role, she) => { const p = { id: demoId(), name, role, she, bot: role === 'worker', active: true, code: demoCode(role) }, token = demoToken(); B.people.push(p); B.mine[p.id] = token; B.devices.push({ id: demoId(), person: p.id, token, label: role === 'manager' ? 'הטלפון הזה' : 'טלפון של בוט', status: 'ok' }); return p; };
-  const boss = add('מנהל בדיקה', 'manager'), bots = [['דנה', true], ['רון', false], ['מאיה', true], ['עומר', false], ['ליאת', true], ['תומר', false]].map(([n, she]) => add(n, 'worker', she));
+  const boss = add('אבא', 'manager'), bots = [['דנה', true], ['רון', false], ['מאיה', true], ['עומר', false], ['ליאת', true], ['תומר', false]].map(([n, she]) => add(n, 'worker', she));
   const now = weekOf(today()), next = addDays(now, 7), fill = (week) => { for (let i = 0; i < 6; i++) for (const [starts, ends, title, need] of i === 5 ? [['08:00', '14:00', 'בוקר', 1]] : [['08:00', '16:00', 'בוקר', 2], ['16:00', '23:00', 'ערב', i % 2 ? 1 : 2]]) B.shifts.push({ id: demoId(), week, day: addDays(week, i), starts, ends, title, need }); };
   /* This week is finished and closed, the next one is open, and the one after it waits for the manager. */
   B.weeks[now] = 'locked'; fill(now); B.shifts.forEach((s, i) => { for (let j = 0; j < s.need; j++) B.picks.push({ shift: s.id, person: bots[(i * 2 + j) % 6].id }); });
@@ -219,6 +253,13 @@ function startDemo() {
   const open = choosable();
   for (let n = 5; n > 0; n--) { demoTake(open[(5 - n) * 2].id, bots[n].id, false); B.backups.push({ n: ++B.n, day: addDays(today(), -n), kind: 'daily', time: '23:07', data: demoSnap() }); }
   B.backups.push({ n: ++B.n, day: today(), kind: 'daily', time: demoNow().slice(11), data: demoSnap() });
+  /* Made-up hours and wages: the older days are already on the pretend server, and the last three are only "on the phone". */
+  const rates = [4500, 5000, 4500, 5500, 4800, 5000], on = (n) => [bots[n % 6], bots[(n * 2 + 1) % 6]].filter((p, i, l) => l.indexOf(p) === i);
+  for (let n = 45; n > 3; n--) { const day = addDays(today(), -n); if (dateOf(day).getDay() === 6) continue;
+    const list = on(n), amount = 20000 + n % 5 * 5000; B.tips.push({ shift: `old${n}`, day, place: 'בית קפה לדוגמה', amount });
+    list.forEach((p, i) => B.hours.push({ source: `old${n}/${i}`, shift: `old${n}`, person: p.id, name: p.name, place: 'בית קפה לדוגמה', day, min: 300 + (n + i) % 4 * 30, rate: rates[bots.indexOf(p)], tip: n > 6 ? Math.floor(amount / list.length) : null })); }
+  state = clean({ workers: [...bots.slice(0, 3).map((p, i) => ({ id: `w${i}`, name: p.name, rate: rates[i] / 100 })), { id: 'w9', name: 'אבי', rate: 45 }], places: [{ id: 'p0', name: 'בית קפה לדוגמה', note: '' }],
+    shifts: [3, 2, 1].map((n) => ({ id: `new${n}`, date: addDays(today(), -n), placeId: 'p0', tip: 200 + n * 50, rows: [{ id: `new${n}a`, workerId: `w${n - 1}`, min: 330, rate: rates[n - 1] / 100 }, { id: `new${n}b`, workerId: 'w9', min: 300, rate: 45 }] })) });
   B.news = ['הבוטים מתחילים לבחור...']; T.week = next; T.anyway = true;
   document.documentElement.classList.add('demo');
   document.body.prepend(h('div', { id: 'strip', role: 'note' }, h('b', {}, 'מצב בדיקה – הכל מזויף'), h('button', { onclick: leaveDemo }, 'צא ממצב בדיקה')));

@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 6;
+const VERSION = 7;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -324,8 +324,9 @@ function homeScreen() {
     h('button', { class: 'sum-card glass', onclick: show('sum') },
       h('span', { class: 'sum-name' }, `${MONTHS[+now.slice(5, 7) - 1]} עד עכשיו`), h('strong', {}, money(m.all)),
       h('span', { class: 'split' }, stat('שעות', clock(m.min)), stat('עבודה', money(m.wages)), stat('טיפים', money(m.tips)))),
-    teamOn() ? h('button', { class: 'tile glass wide team-tile', onclick: openTeam }, icon('team'), h('span', {}, h('strong', {}, 'סידור עבודה'), h('small', {}, 'משותף לכולם: מי עובד ומתי, ולבחור משמרות'))) : null,
-    teamOn() ? h('p', { class: 'hint' }, 'השעות שלי. רק אתה רואה, רק בטלפון הזה:') : null,
+    teamOn() ? h('button', { class: 'tile glass wide team-tile', onclick: openTeam }, icon('team'), h('span', {}, h('strong', {}, 'סידור עבודה'), h('small', {}, 'משמרות של כולם, ושעות ושכר של כל עובד'))) : null,
+    teamOn() && bossPhone() && toSend().any ? h('button', { class: 'card glass alert', onclick: async () => { openTeam(); await loadTeam(); if (isBoss()) openSend(); } }, icon('share'), h('span', {}, h('b', {}, 'יש שעות שעוד לא בשרת'), h('small', {}, 'הן יעברו רק אם תאשר')), icon('left')) : null,
+    teamOn() ? h('p', { class: 'hint' }, 'הרישום בטלפון הזה. עובר לשרת רק אחרי אישור שלך:') : null,
     state.shifts.length || read(KEY_MODE) === 'team' ? null : h('section', { class: 'card glass alert' }, h('h2', {}, 'חסרות המשמרות מדצמבר?'), h('p', {}, 'אפשר להחזיר אותן עם הקוד שבסוף הקישור.'), h('button', { class: 'btn primary', onclick: openCode }, 'להחזיר את המשמרות')),
     h('div', { class: 'tiles' },
       tile('משמרת חדשה', 'לרשום מי עבד, כמה שעות וכמה טיפ', 'plus', () => { month = now.slice(0, 7); openShift(null); }, 'wide main'),
@@ -338,6 +339,7 @@ function homeScreen() {
       tile('הגדרות', 'גיבוי, סיסמה והתקנה בטלפון', 'more', show('more'), 'wide')),
     checksBanner(), backupBanner()];
 }
+const bossPhone = () => { try { const d = JSON.parse(read(KEY_TEAMLAST)).data; T.data ||= d; return d.me.role === 'manager'; } catch { return false; } };
 /* Chrome tells us when the app can be installed. The iPhone never does, so there we explain how. */
 function installBanner() {
   if (standalone() || (read(KEY_INSTALLED) && !installEvent) || Date.now() - (Number(read(KEY_LATER)) || 0) < 7 * 864e5 || !(installEvent || apple)) return null;
@@ -502,8 +504,8 @@ function moreScreen() {
       installEvent && !standalone() ? h('button', { class: 'btn primary', onclick: install }, 'התקנת האפליקציה') : null,
       h('button', { class: 'btn', onclick: () => openGuide() }, 'איך להתקין')),
     h('section', { class: 'card glass' }, h('h2', {}, 'המשמרות מדצמבר'), h('p', {}, 'אם חסרות משמרות מההתחלה, אפשר להחזיר אותן עם הקוד שבסוף הקישור.'), h('button', { class: 'btn', onclick: openCode }, 'להחזיר עם קוד')),
-    h('section', { class: 'card glass' }, h('h2', {}, 'מצב בדיקה'), h('p', {}, 'לנסות את סידור העבודה עם מנהל ועובדים מזויפים. השעות שלך לא משתנות, ושום דבר לא נשלח.'), h('button', { class: 'btn', onclick: () => { location.hash = 'demo'; } }, 'כניסה למצב בדיקה')),
-    h('p', { class: 'version' }, `יומית, גרסה ${VERSION}. המידע נשמר רק בטלפון.`)];
+    h('section', { class: 'card glass' }, h('h2', {}, 'מצב בדיקה'), h('p', {}, 'לנסות את הסידור והשכר עם מנהל ועובדים מזויפים. השעות שלך לא משתנות, ושום דבר לא נשלח.'), h('button', { class: 'btn', onclick: () => { location.hash = 'demo'; } }, 'כניסה למצב בדיקה')),
+    h('p', { class: 'version' }, `יומית, גרסה ${VERSION}. ${teamOn() ? 'שעות ושכר עוברים לשרת רק אחרי אישור.' : 'המידע נשמר רק בטלפון.'}`)];
 }
 
 /* ---------- editing a shift ---------- */

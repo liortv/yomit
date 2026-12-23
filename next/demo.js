@@ -191,6 +191,8 @@ const DEMO_BOSS = {
 };
 const demoStrong = (c) => !!c && c.length >= 10 && /[a-z]/.test(c) && /\d/.test(c) && new Set(c).size >= 6;
 const DEMO_DEV = {
+  /* The bots are not real phones, so two of them are shown as if they are open now. */
+  online({ p_token }) { const me = B.devices.find((d) => d.token === p_token).person; return { ok: true, list: B.people.filter((p) => p.active && (p.id === me || !isTop(p.role))).slice(0, 3).map((p) => ({ name: p.name, role: p.role, label: B.devices.findLast((d) => d.person === p.id && d.status === 'ok')?.label || 'אנדרואיד', mine: p.id === me })) }; },
   power({ p_stop }) { B.stopped = p_stop; return { ok: true, stopped: p_stop }; },
   manager_set({ p_person, p_code }) {
     const p = personOf(p_person); if (!p?.active) return { error: 'gone' };

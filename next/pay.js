@@ -36,7 +36,7 @@ function everyone(r, again) {
   const open = r.tips.filter((t) => r.rows.some((x) => x.shift === t.shift && x.tip === null));
   if (!r.rows.length && !r.tips.length) return [h('section', { class: 'empty' }, h('h2', {}, 'אין שעות בחודש הזה'), h('p', {}, 'כאן מופיע מה שהעברת לשרת.'))];
   return [hero(payTotal(r.rows, pool)),
-    open.length ? h('section', { class: 'card glass alert-box' }, h('h2', {}, 'טיפים שעוד לא חולקו'), h('p', {}, 'כל עובד יראה את החלק שלו רק אחרי שתחלק.'), open.map((t) => h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, dayName(t.day)), h('strong', {}, money(t.amount))), t.place ? h('div', {}, t.place) : null, h('button', { class: 'btn', onclick: () => splitTip(t, r.rows.filter((x) => x.shift === t.shift), again) }, 'לחלק את הטיפ')))) : null,
+    open.length ? h('section', { class: 'card glass alert-box' }, h('h2', {}, 'טיפים שעוד לא חולקו'), h('p', {}, 'כל עובד יראה את החלק שלו רק אחרי שתחלק.'), open.map((t) => h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, dayName(t.day)), h('strong', {}, money(t.amount))), t.place ? h('div', {}, t.place) : null, h('button', { class: 'btn', onclick: () => splitTip(t, r.rows.filter((x) => x.shift === t.shift), again) }, 'לחלק את הטיפ', why1('כמה כל עובד מקבל'))))) : null,
     h('section', { class: 'card glass' }, h('h2', {}, 'לפי עובד'), h('p', {}, 'לחץ על שם כדי לראות כל יום.'), [...by].map(([k, rows]) => [k, rows, payTotal(rows, tipsOf(rows))]).sort((a, b) => b[2].all - a[2].all).map(([k, rows, t]) => h('button', { class: 'shift', onclick: () => {
       const win = sheet(nameOf(k, rows), h('div', {}, h('p', {}, monthName(r.month.slice(0, 7))), hero(t), h('section', { class: 'card glass' }, rows.map(payLine)), h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
     } }, h('div', { class: 'top' }, h('b', {}, nameOf(k, rows)), h('strong', {}, money(t.all))), h('div', {}, `${clock(t.min)} שעות, עבודה ${money(t.wages)}, טיפים ${money(t.tips)}`), String(k).startsWith('name ') ? h('small', {}, 'לא מחובר לעובד בסידור.') : null)),
@@ -77,7 +77,7 @@ function splitTip(t, rows, again) {
     if (r.error) { error.textContent = why(r.error); return; }
     win.close(); toast('הטיפ חולק'); again();
   };
-  const win = sheet('חלוקת טיפ', h('div', {}, h('p', {}, `${dayName(t.day)}: ${money(t.amount)}`), h('div', { class: 'pair' }, h('button', { class: 'btn', onclick: () => share(rows.map(() => 1)) }, 'שווה בשווה'), h('button', { class: 'btn', onclick: () => share(rows.map((r) => r.min)) }, 'לפי שעות')),
+  const win = sheet('חלוקת טיפ', h('div', {}, h('p', {}, `${dayName(t.day)}: ${money(t.amount)}`), h('div', { class: 'pair' }, h('button', { class: 'btn', onclick: () => share(rows.map(() => 1)) }, 'שווה בשווה', why1('כולם מקבלים אותו סכום')), h('button', { class: 'btn', onclick: () => share(rows.map((r) => r.min)) }, 'לפי שעות', why1('מי שעבד יותר מקבל יותר'))),
     rows.map((r, i) => h('div', {}, h('label', { for: `tip-${r.id}` }, `${r.name || 'בלי שם'} (${clock(r.min)} שעות)`), fields[i])), left, error, h('button', { class: 'btn primary', onclick: store }, 'שמירה'), h('button', { class: 'btn plain', onclick: () => win.close() }, 'ביטול')));
   show();
 }
@@ -144,7 +144,7 @@ function openSend() {
         const bad = await sendAll(toSend(map)); b.disabled = false;
         if (bad) { error.textContent = `${why(bad)} מה שבטלפון לא השתנה, ואפשר לנסות שוב.`; return; }
         win.close(); toast('עבר לשרת. בטלפון הכול נשאר.'); redrawTeam();
-      } }, 'אני מאשר, להעביר לשרת')].filter(Boolean));
+      } }, 'אני מאשר, להעביר לשרת', why1('בטלפון הכול נשאר'))].filter(Boolean));
   };
   const win = sheet('העברת שעות ושכר לשרת', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'לא עכשיו')));
   fill();

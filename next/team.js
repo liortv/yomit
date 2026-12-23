@@ -214,23 +214,22 @@ function showTeam(asked) {
 const dropFirst = () => { if (T.first) { const l = T.first; T.first = null; dropLayer(l); } };
 /* The test world is opened from the window of the dev, so that is where it goes back to. */
 const enterDemo = () => { sessionStorage.setItem(KEY_RETURN, '1'); location.hash = 'demo'; };
-async function openDevAgain() { await loadTeam(); if (T.data?.dev) openManage(); hold = false; sync(); }
+async function openDevAgain() { await loadTeam(); if (T.data?.dev) { openManage(); openAppMenu(); } hold = false; sync(); }
 const openTeam = () => { go('sidur'); loadTeam(); };
 
 /* ---------- the screen ---------- */
 function sidurScreen() {
   if (DEMO && B.gone) return demoGone();
   if (T.halted) return [demoPanel(), h('section', { class: 'empty glass' }, h('h2', {}, why('stopped')))];
-  const wide = (name, sub, pic, open, cls = '') => h('button', { class: `tile glass wide team-tile ${cls}`, onclick: () => open() }, icon(pic), h('span', {}, h('strong', {}, name), h('small', {}, sub)));
   const banner = teamShell && !DEMO ? installBanner() : null, dev = myRole() === 'dev';
   const body = !teamToken() ? loginCard() : !T.data ? [h('section', { class: 'empty glass' }, h('h2', {}, T.offline || 'טוען את הסידור...'), T.offline ? h('button', { class: 'btn', onclick: () => loadTeam() }, 'לנסות שוב') : null)]
     : T.data.status === 'waiting' ? waitingCard() : weekCards();
   return [DEMO ? demoPanel() : null, ...body, banner,
-    teamShell && !DEMO && !teamToken() && !banner ? wide('איך להתקין', 'להוסיף את יומית למסך הבית', 'more', openGuide) : null,
-    teamShell && !DEMO && (!T.data?.me || isBoss()) ? wide('רישום שעות ושכר', 'למנהל: לרשום מי עבד וכמה. נפתח עם סיסמה', 'sum', () => leaveShell()) : null,
-    teamToken() ? wide('הגדרות', teamShell ? 'התקנה במסך הבית, והתנתקות מהחשבון' : 'גיבוי, סיסמה, מקומות עבודה והתנתקות', 'more', () => go('more')) : null,
+    teamShell && !DEMO && !teamToken() && !banner ? wideTile('איך להתקין', 'להוסיף את יומית למסך הבית', 'more', openGuide) : null,
+    teamShell && !DEMO && (!T.data?.me || isBoss()) ? wideTile('רישום שעות ושכר', 'למנהל: לרשום מי עבד וכמה. נפתח עם סיסמה', 'sum', () => leaveShell()) : null,
+    teamToken() ? wideTile('הגדרות', teamShell ? 'התקנה במסך הבית, והתנתקות מהחשבון' : 'גיבוי, סיסמה, התקנה והתנתקות', 'more', () => go('more')) : null,
     /* Everything about the workers and the app is in one place, and this is the only way to it. */
-    teamToken() && isBoss() ? wide(dev ? 'כניסת המתכנת' : 'ניהול', dev ? 'עובדים, קודים, קבוצות, גרסאות ועצירה' : 'להוסיף עובד, קודים, קבוצות והעברת שעות', 'team', () => (T.offline ? toast(why('net')) : openManage()), 'users-tile') : null];
+    teamToken() && isBoss() ? wideTile(dev ? 'כניסת המתכנת' : 'ניהול', dev ? 'עובדים, מקומות, גרסאות, בדיקה ועצירה' : 'עובדים, מקומות, קבוצות ושחזור סידור', 'team', () => (T.offline ? toast(why('net')) : openManage()), 'users-tile') : null];
 }
 function loginCard() {
   const l = teamLink(), note = T.note ? h('section', { class: 'card glass alert' }, h('p', {}, T.note)) : null;
@@ -315,7 +314,7 @@ function weekCards() {
   const chip = (text, week) => h('button', { 'aria-pressed': String(d.week === week), onclick: () => showWeek(week) }, text);
   const other = d.open.find((w) => w !== d.week && w > now);
   const STATE = { none: ['השבוע הזה עוד לא נפתח', boss ? 'הוסף משמרות, ואז פתח אותו לעובדים.' : 'כשהמנהל יפתח אותו, המשמרות יופיעו כאן.'], draft: ['עוד לא פתוח לעובדים', 'העובדים עוד לא רואים את המשמרות של השבוע הזה.'], open: ['פתוח לבחירה', boss ? 'העובדים רואים ובוחרים משמרות.' : 'מי שבוחר ראשון מקבל. אפשר לבטל רק את שלך.'], locked: ['הסידור סגור', boss ? 'העובדים רואים, ורק אתה יכול לשנות.' : 'אפשר לראות. לשינוי דבר עם המנהל.'] };
-  const move = (state, text) => h('button', { class: `btn ${state === 'open' ? 'primary' : ''}`, onclick: () => act('week', { p_week: d.week, p_state: state }, text) }, state === 'open' ? 'לפתוח את השבוע לעובדים' : 'לסגור לשינויים');
+  const move = (state, text) => h('button', { class: `btn ${state === 'open' ? 'primary' : ''}`, onclick: () => act('week', { p_week: d.week, p_state: state }, text) }, state === 'open' ? ['לפתוח את השבוע לעובדים', why1('מעכשיו הם יכולים לבחור משמרות')] : ['לסגור לשינויים', why1('העובדים ימשיכו לראות, אבל לא לשנות')]);
   const days = Array.from({ length: 7 }, (_, i) => addDays(d.week, i)).map((day) => [day, d.shifts.filter((s) => s.day === day)]).filter(([, list]) => boss || list.length);
   return [dev && d.dev?.stopped ? h('section', { class: 'card glass alert' }, h('h2', {}, 'האפליקציה עצורה'), h('p', {}, 'רק אתה נכנס. כל השאר רואים שיש תחזוקה.'), off ? null : h('button', { class: 'btn primary', onclick: startApp }, 'החזרת האפליקציה')) : null,
     h('section', { class: 'hello' }, h('h2', {}, `שלום ${d.me.name}`), h('p', {}, dev ? 'אתה המתכנת. הכול פתוח בפניך' : boss ? 'אתה המנהל של הסידור' : leads && !mine ? 'אתה ראש צוות' : mine ? `בחרת ${mine === 1 ? 'משמרת אחת' : `${mine} משמרות`} בשבוע הזה` : 'עוד לא בחרת משמרות בשבוע הזה')),
@@ -326,7 +325,7 @@ function weekCards() {
     h('div', { class: 'chips weeks' }, chip('השבוע', now), chip('שבוע הבא', next)),
     !boss && other ? h('button', { class: 'card glass alert', onclick: () => showWeek(other) }, icon('days'), h('span', {}, h('b', {}, `פתוח לבחירה: שבוע \u2066${shortDate(other)}\u2069`), h('small', {}, 'לחץ כדי לבחור משמרות')), icon('left')) : null,
     h('section', { class: `card glass ${d.state === 'open' ? 'is-open' : ''}` }, h('h2', {}, STATE[d.state][0]), h('p', {}, STATE[d.state][1]),
-      boss && !off && !d.shifts.length ? h('button', { class: 'btn', onclick: () => act('week_copy', { p_from: before, p_to: d.week }, 'המשמרות הועתקו') }, 'להעתיק משמרות מהשבוע הקודם') : null,
+      boss && !off && !d.shifts.length ? h('button', { class: 'btn', onclick: () => act('week_copy', { p_from: before, p_to: d.week }, 'המשמרות הועתקו') }, 'להעתיק משמרות מהשבוע הקודם', why1('אותם ימים ושעות, בלי האנשים')) : null,
       boss && !off && d.shifts.length && d.state !== 'open' ? move('open', 'השבוע פתוח לעובדים') : null, boss && !off && d.state === 'open' ? move('locked', 'הסידור סגור לשינויים') : null),
     ...days.map(([day, list]) => h('section', { class: 'card glass' }, h('h2', {}, dayName(day)), list.length ? null : h('p', {}, 'אין משמרות.'), list.map((s) => shiftBox(s, boss, d.state, off)),
       boss && !off ? h('button', { class: 'btn plus', onclick: () => editShift(null, day) }, icon('plus'), 'הוסף משמרת') : null))];
@@ -343,9 +342,9 @@ function shiftBox(s, boss, state, off) {
     h('div', { class: 'top' }, h('b', {}, hoursOf(s)), h('span', { class: `tag ${left > 0 ? 'free' : ''}` }, left > 0 ? (left === 1 ? 'נשאר מקום אחד' : `נשארו ${left} מקומות`) : 'מלאה')),
     s.title ? h('div', {}, s.title) : null, h('small', {}, `נרשמו ${s.who.length} מתוך ${s.need}`),
     h('div', { class: 'names' }, s.who.map((w) => h('span', { class: w.mine ? 'me' : '' }, w.mine ? `${w.name} (אתה)` : w.name)), s.who.length ? null : h('small', {}, 'עוד אין אף אחד')),
-    boss ? (off ? null : h('button', { class: 'btn', onclick: () => editShift(s) }, 'עריכה ואנשים'))
-      : mine ? (free ? h('button', { class: 'btn danger', onclick: press }, 'לבטל את המשמרת שלי') : null)
-      : free ? h('button', { class: `btn ${left > 0 ? 'primary' : ''}`, disabled: left <= 0, onclick: press }, left > 0 ? 'אני רוצה לעבוד' : 'המשמרת מלאה') : null);
+    boss ? (off ? null : h('button', { class: 'btn', onclick: () => editShift(s) }, 'עריכה ואנשים', why1('שעות, כמה צריך, ומי עובד')))
+      : mine ? (free ? h('button', { class: 'btn danger', onclick: press }, 'לבטל את המשמרת שלי', why1('המקום יתפנה למישהו אחר')) : null)
+      : free ? h('button', { class: `btn ${left > 0 ? 'primary' : ''}`, disabled: left <= 0, onclick: press }, left > 0 ? ['אני רוצה לעבוד', why1('המשמרת נרשמת על שמך מיד')] : 'המשמרת מלאה') : null);
 }
 
 /* ---------- the manager ---------- */
@@ -393,8 +392,8 @@ function showCode(r) {
   const code = niceCode(r.code), link = baseLink() + linkOf({ code: r.code, name: r.name });
   const text = `${DEMO ? 'זו רק בדיקה של יומית, הקוד לא אמיתי.\n' : ''}שלום ${r.name}, זה סידור העבודה ביומית.\n${link}\nהשם: ${r.name}\nהקוד: ${code}\nהקוד עובד רק במכשיר אחד. פתח את הקישור בטלפון שלך, ואל תעביר אותו הלאה.`;
   const win = sheet(`הקוד של ${r.name}`, h('div', {}, h('div', { class: 'check' }, h('p', { class: 'code', dir: 'ltr' }, code), h('p', {}, `שלח אותו רק ל${r.name}. אפשר לראות אותו שוב ב"כל המשתמשים".`)),
-    navigator.share ? h('button', { class: 'btn primary', onclick: () => navigator.share({ text }).catch(() => {}) }, `שליחה ל${r.name} (וואטסאפ)`) : null,
-    h('button', { class: 'btn', onclick: () => copyText(text, 'ההודעה הועתקה') }, 'העתקת ההודעה'), h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+    navigator.share ? h('button', { class: 'btn primary', onclick: () => navigator.share({ text }).catch(() => {}) }, `שליחה ל${r.name}`, why1('פותח וואטסאפ עם הודעה מוכנה')) : null,
+    h('button', { class: 'btn', onclick: () => copyText(text, 'ההודעה הועתקה') }, 'העתקת ההודעה', why1('כדי להדביק אותה בעצמך')), h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
 }
 /* Choosing a code. send(code) goes to the server and returns the word of a mistake, or nothing. The code is not kept anywhere here. */
 function chooseCode(title, text, top, yes, send) {
@@ -510,7 +509,7 @@ function openUsers() {
       p.code ? menuRow('שליחת הקוד', 'הודעה מוכנה עם הקישור, השם והקוד', () => showCode(p)) : null,
       menuRow('שינוי שם', 'כך כולם רואים אותו בסידור', rename),
       onPhone() && !top ? menuRow('שכר לשעה', w && !w.gone ? `עכשיו ${money(Math.round(w.rate * 100))} לשעה, למשמרות חדשות` : 'עוד לא נרשם בטלפון הזה', () => openRate(p, () => { box.close(); load(); })) : null,
-      can ? menuRow('שחרור מכשיר', p.phone ? `מנתק את ${p.phone}, כדי להיכנס ממכשיר אחר` : 'אין מכשיר מחובר', release, '', !p.phone) : null),
+      can ? menuRow('שחרור מכשיר', p.phone ? `מנתק את ${p.phone}, כדי להיכנס ממכשיר אחר` : 'אין מכשיר רשום', release, '', !p.phone) : null),
       boss || !top ? h('section', { class: 'card glass' }, h('h2', {}, 'קוד'),
         top ? null : menuRow('יצירת קוד חדש', 'השרת ממציא קוד, והקוד הישן מפסיק לעבוד', fresh),
         boss ? menuRow('לבחור קוד בעצמי', 'אתה כותב את הקוד, והקוד הישן מפסיק לעבוד', choose) : null) : null,
@@ -519,7 +518,7 @@ function openUsers() {
   };
   const one = (p) => {
     const boss = d.role === 'dev', top = isTop(p.role), can = boss || !top, hidden = p.role === 'dev' && !boss, w = top ? null : workerOf(p);
-    return h('div', { class: 'row user' }, h('div', { class: 'top' }, h('b', {}, p.mine ? `${p.name} (אתה)` : p.name), h('small', {}, hidden ? '' : p.phone ? `מחובר: ${p.phone}` : 'לא מחובר')),
+    return h('div', { class: 'row user' }, h('div', { class: 'top' }, h('b', {}, p.mine ? `${p.name} (אתה)` : p.name), h('small', {}, hidden ? '' : p.phone ? `מכשיר רשום: ${p.phone}` : 'אין מכשיר רשום')),
       p.role === 'worker' ? (p.groups.length ? p.groups.map((g) => h('div', {}, `קבוצה: ${g.name}, ראש צוות: ${g.leader || 'אין'}`)) : h('div', {}, 'לא בקבוצה')) : p.role === 'leader' ? h('div', {}, `מוביל את: ${p.groups.map((g) => g.name).join(', ')}`) : null,
       w && !w.gone ? h('div', {}, `${money(Math.round(w.rate * 100))} לשעה`) : null,
       top ? h('small', {}, 'הקוד נעול ולא מוצג לאף אחד.') : p.code ? h('p', { class: 'code', dir: 'ltr' }, niceCode(p.code)) : h('small', {}, 'הקוד יופיע כאן אחרי הכניסה הבאה שלו, או אחרי שתיצור קוד חדש.'),
@@ -533,8 +532,21 @@ function openUsers() {
   const fill = () => list.replaceChildren(h('section', { class: 'card glass' }, Object.keys(RANKS_NAME).map((k) => line(RANKS_NAME[k], '', String(d.count[k]))), h('div', { class: 'line total' }, h('span', {}, 'בסך הכול'), h('small', {}), h('b', {}, String(d.count.all)))),
     ...loose(alone()),
     ...Object.keys(RANKS_NAME).flatMap((k) => { const l = d.people.filter((p) => p.role === k); return [h('h2', { class: 'users-head' }, `${RANKS_NAME[k]} (${d.count[k]})`), ...(l.length ? l.map(one) : [h('p', {}, 'אין.')])]; }));
-  const win = sheet('כל המשתמשים', h('div', {}, h('p', {}, 'כל קוד עובד במכשיר אחד בכל רגע.'), list, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
-  win.layer.shown = load; list.append(h('p', {}, 'טוען...')); load();
+  /* Whose app is open on the screen right now. Only the dev sees this, and the server refuses everyone else. */
+  const now = T.data?.dev ? h('section', { class: 'card glass' }, h('h2', {}, 'מחוברים עכשיו'), h('p', {}, 'בודק...')) : null; let clockId = 0;
+  const look = async () => {
+    clearTimeout(clockId);
+    if (!document.hidden) {
+      const r = await call('online', { p_token: teamToken() }); if (!win.el.isConnected) return;
+      const l = (r.list || []).filter((p) => !p.mine);
+      now.replaceChildren(h('h2', {}, r.error ? 'מחוברים עכשיו: לא ידוע' : `מחוברים עכשיו חוץ ממך: ${l.length === 1 ? 'מכשיר אחד' : `${l.length} מכשירים`}`),
+        ...(r.error ? [h('p', {}, why(r.error))] : l.length ? [...l.map((p) => line(p.name, p.label, RANK[p.role])), h('p', {}, 'כדאי לחכות עם בדיקת האבטחה.')] : [h('p', { class: 'quiet' }, 'אף אחד אחר לא מחובר. אפשר להריץ בדיקת אבטחה.')]),
+        h('p', {}, 'מתעדכן לבד. מי שסגר את יומית יורד מכאן תוך חצי דקה. מי שאין לו אינטרנט לא מופיע.'));
+    }
+    if (win.el.isConnected) clockId = setTimeout(look, 4000);
+  };
+  const win = sheet('כל המשתמשים', h('div', {}, now, h('p', {}, 'כל קוד עובד במכשיר אחד בכל רגע.'), list, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  win.layer.shown = load; list.append(h('p', {}, 'טוען...')); load(); if (now) look();
 }
 /* ---------- groups and their leaders ---------- */
 const seesText = (g) => { const l = [g.shifts && 'משמרות', g.hours && 'שעות', g.wages && 'שכר'].filter(Boolean); return l.length ? `רואה: ${l.join(', ')}` : 'רואה רק את השמות'; };
@@ -546,7 +558,7 @@ function openGroups() {
     list.replaceChildren(...(T.data.groups.length ? T.data.groups.map((g) => h('button', { class: 'shift', onclick: () => editGroup(g, fill) }, h('div', { class: 'top' }, h('b', {}, g.name), h('span', { class: `tag ${g.leader ? 'free' : ''}` }, g.leader ? `ראש צוות: ${nameOf(g.leader)}` : 'אין ראש צוות')),
       h('div', {}, g.members.length ? g.members.map(nameOf).join(', ') : 'עוד אין עובדים בקבוצה'), h('small', {}, seesText(g)))) : [h('p', {}, 'עוד אין קבוצות.')]));
   };
-  const win = sheet('קבוצות וראשי צוות', h('div', {}, h('p', {}, 'ראש צוות רואה רק את העובדים שבקבוצה שלו, ורק את מה שתסמן.'), h('button', { class: 'btn primary', onclick: () => editGroup(null, fill) }, '+ קבוצה חדשה'), list, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  const win = sheet('קבוצות וראשי צוות', h('div', {}, h('p', {}, 'ראש צוות רואה רק את העובדים שבקבוצה שלו, ורק את מה שתסמן.'), h('button', { class: 'btn primary', onclick: () => editGroup(null, fill) }, '+ קבוצה חדשה', why1('בוחרים ראש צוות, עובדים ומה הוא רואה')), list, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
   fill();
 }
 function editGroup(g, done) {
@@ -575,8 +587,8 @@ function editGroup(g, done) {
 }
 
 /* ---------- the entrance of the dev, and of the manager ---------- */
-const NEED_SERVER = 13; /* the version of setup.sql that this app needs */
-const HISTORY = ['15: כל הניהול במקום אחד, ודרך אחת להוסיף עובד', '14: גרסה חדשה יוצאת קודם רק למתכנת', '13: כל המשתמשים, מכשיר אחד לכל קוד, ועצירת האפליקציה', '12: התנתקות מהחשבון בהגדרות', '11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
+const NEED_SERVER = 14; /* the version of setup.sql that this app needs */
+const HISTORY = ['16: תפריטים, צבע אחד, מי מחובר עכשיו והודעת גרסה חדשה', '15: כל הניהול במקום אחד, ודרך אחת להוסיף עובד', '14: גרסה חדשה יוצאת קודם רק למתכנת', '13: כל המשתמשים, מכשיר אחד לכל קוד, ועצירת האפליקציה', '12: התנתקות מהחשבון בהגדרות', '11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
 const startApp = async () => { if (await act('power', { p_stop: false }, 'האפליקציה חזרה לכולם')) draw(true); };
 async function stopApp() {
   if (await ask('בטוח שאתה רוצה לעצור את האפליקציה לכולם?', 'כל השאר יראו רק "האפליקציה בתחזוקה קצרה, נחזור בקרוב". אתה ממשיך להיכנס. שום דבר לא נמחק.', 'כן, לעצור', true)) await act('power', { p_stop: true }, 'האפליקציה נעצרה לכולם');
@@ -599,30 +611,44 @@ function openVersions() {
   fill();
   Promise.all([versionAt(''), versionAt('next/')]).then((v) => { [live, next] = v; }, () => { failed = true; }).then(() => { if (win.el.isConnected) fill(); });
 }
-/* Everything about the workers, the schedule and the app is here, and only here. The manager gets the same window without what is only for the dev. */
+/* Two menus: the people and the places, and the app itself. The manager gets the same without what is only for the dev. */
 function openManage() {
-  const box = h('div', {}), group = (title, ...rows) => h('section', { class: 'card glass' }, h('h2', {}, title), rows);
-  const fill = () => {
-    if (!isBoss()) { win.close(); return; }
-    const d = T.data.dev, boss = T.data.people.find((p) => p.role === 'manager');
-    const power = !d ? null : d.stopped ? menuRow('החזרת האפליקציה', 'עכשיו היא עצורה, ורק אתה נכנס', async () => { await startApp(); fill(); })
-      : menuRow('עצירת האפליקציה', 'כולם יראו "תחזוקה קצרה", ורק אתה תמשיך להיכנס', async () => { if (d.server < 13) { toast(why('old')); return; } await stopApp(); fill(); }, 'danger');
-    box.replaceChildren(
-      group('עובדים', menuRow('הוספת עובד חדש', 'כותבים שם ושכר, והשרת שומר ויוצר קוד', () => openAdd()),
-        menuRow('כל המשתמשים', 'עריכה, קודים, שכר, שחרור מכשיר ומחיקה', openUsers),
-        menuRow('קבוצות וראשי צוות', 'מי מוביל את מי, ומה הוא רואה', openGroups),
-        d ? menuRow('החלפת מנהל', boss ? `המנהל עכשיו: ${boss.name}` : 'אין עכשיו מנהל', openBoss) : null),
-      group('סידור ושעות', onPhone() ? menuRow('העברת שעות לשרת', sendHint(), openSend) : null,
-        menuRow('שחזור סידור', 'לחזור לסידור של תאריך קודם', openRestore)),
-      group('האפליקציה', power, d ? menuRow('גרסאות', `אצלך גרסה ${VERSION}${NEXT ? ', החדשה' : ''}. לעבור לחדשה או לחזור`, openVersions) : null,
-        menuRow('בדיקת אבטחה', 'בודק שאף אחד לא רואה שכר של אחרים', openCheck),
-        d && !DEMO ? menuRow('עולם הבדיקה', 'עובדים ומשמרות מומצאים. לא נוגע באמיתיים', enterDemo) : null,
-        d ? menuRow('מצב השרת', 'מתי היה הגיבוי האחרון', openServer) : null));
-  };
+  const box = h('div', { class: 'tiles menu-tiles' });
+  const fill = () => { if (!isBoss()) { win.close(); return; } box.replaceChildren(wideTile('עובדים ומקומות', 'להוסיף עובד, קודים, קבוצות ומקומות עבודה', 'team', openPeopleMenu), wideTile('האפליקציה והשרת', T.data.dev ? 'גרסאות, בדיקת אבטחה, עצירה ושחזור' : 'בדיקת אבטחה ושחזור סידור', 'phone', openAppMenu)); };
   const win = sheet(T.data.dev ? 'כניסת המתכנת' : 'ניהול', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
   win.layer.shown = fill; fill();
 }
-function openBoss() {
+function openPeopleMenu() {
+  const box = h('div', {});
+  const fill = () => {
+    if (!isBoss()) { win.close(); return; }
+    const boss = T.data.people.find((p) => p.role === 'manager');
+    box.replaceChildren(h('div', { class: 'tiles menu-tiles' }, wideTile('הוספת עובד חדש', 'כותבים שם ושכר, והשרת שומר ויוצר קוד', 'plus', () => openAdd(), 'main')),
+      h('section', { class: 'card glass' }, menuRow('כל המשתמשים', T.data.dev ? 'מי מחובר עכשיו, עריכה, קודים, שכר ושחרור מכשיר' : 'עריכה, קודים, שכר, שחרור מכשיר ומחיקה', openUsers),
+        menuRow('קבוצות וראשי צוות', 'מי מוביל את מי, ומה הוא רואה', openGroups),
+        onPhone() ? menuRow('מקומות עבודה', 'להוסיף מקום, או לשנות שם וכתובת', openPlaces) : null,
+        T.data.dev ? menuRow('החלפת מנהל', boss ? `המנהל עכשיו: ${boss.name}` : 'אין עכשיו מנהל', openBoss) : null));
+  };
+  const win = sheet('עובדים ומקומות', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  win.layer.shown = fill; fill();
+}
+function openAppMenu() {
+  const box = h('div', {});
+  const fill = () => {
+    if (!isBoss()) { win.close(); return; }
+    const d = T.data.dev;
+    box.replaceChildren(h('section', { class: 'card glass' },
+      d ? menuRow('גרסאות', `אצלך גרסה ${VERSION}${NEXT ? ', החדשה' : ''}. לעבור לחדשה או לחזור`, openVersions) : null,
+      menuRow('בדיקת אבטחה', 'בודק שאף אחד לא רואה שכר של אחרים', openCheck),
+      d && !DEMO ? menuRow('עולם הבדיקה', 'עובדים ומשמרות מומצאים. לא נוגע באמיתיים', enterDemo) : null,
+      menuRow('שחזור סידור', 'לחזור לסידור של תאריך קודם', openRestore),
+      d ? menuRow('מצב השרת', 'מתי היה הגיבוי האחרון', openServer) : null),
+    d ? h('section', { class: 'card glass' }, d.stopped ? menuRow('החזרת האפליקציה', 'עכשיו היא עצורה, ורק אתה נכנס', async () => { await startApp(); fill(); })
+      : menuRow('עצירת האפליקציה', 'כולם יראו "תחזוקה קצרה", ורק אתה תמשיך להיכנס', async () => { if (d.server < 13) { toast(why('old')); return; } await stopApp(); fill(); }, 'danger')) : '');
+  };
+  const win = sheet('האפליקציה והשרת', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  win.layer.shown = fill; fill();
+}function openBoss() {
   const boss = T.data.people.find((p) => p.role === 'manager'), can = T.data.people.filter((p) => !isTop(p.role)), pick = h('select', { id: 'd-boss' }, h('option', { value: '' }, 'לבחור מנהל אחר...'), can.map((p) => h('option', { value: p.id }, p.name)));
   const appoint = () => {
     const p = can.find((x) => x.id === pick.value); if (!p) { toast('בחר קודם מי יהיה המנהל.'); return; }

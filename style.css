@@ -83,6 +83,11 @@ main.still > * { animation: none; }
 .tile.wide { grid-column: 1 / -1; min-height: 92px; flex-direction: row; align-items: center; justify-content: flex-start; gap: 16px; }
 .tile.main { background: linear-gradient(160deg, #FFE39A, #F2B93B); border-color: #FFEDBF; color: #1F1600; }
 .tile.main strong { font-size: 25px; } .tile.main small { color: #4A3700; } .tile.main > svg { stroke-width: 2.600; }
+.tile.small { min-height: 0; flex-direction: row; align-items: center; justify-content: flex-start; gap: 10px; border-color: rgb(111 240 200 / .55); }
+.tile.small > svg { width: 30px; height: 30px; color: var(--mint); stroke-width: 2.600; } .tile.small strong { font-size: 19px; } .tile.small small { font-size: 15px; }
+.btn.plus { display: flex; align-items: center; justify-content: center; gap: 8px; border-color: rgb(111 240 200 / .55); }
+.btn.plus svg { flex: none; color: var(--mint); stroke-width: 2.600; }
+.hint { margin: 12px 4px; color: var(--dim); font-size: 16px; }
 .install > .top { justify-content: flex-start; } .install svg { width: 40px; height: 40px; flex: none; color: var(--gold); }
 .install small { display: block; color: var(--dim); font-size: 16px; }
 

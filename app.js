@@ -1,8 +1,9 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 2;
+const VERSION = 3;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
+const KEY_CODE = 'yomit.code', KEY_NOCODE = 'yomit.nocode';
 const RATE = 45;
 const MONTHS = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני', 'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר'];
 const DAYS = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
@@ -103,21 +104,86 @@ function clean(raw) {
   return { v: 1, places, workers, shifts };
 }
 const blank = () => ({ v: 1, places: [], workers: [], shifts: [] });
+/* RULES THAT KEEP THE DATA SAFE. Every version must follow them:
+   1. The names KEY and the database "yomit" never change, and an update never deletes or empties them.
+   2. Only save() writes KEY. It never puts an empty list over shifts that another window saved.
+   3. Every save is also copied to a second place, with one copy for each day. If KEY is missing or damaged, it is filled from there. */
 let state = blank(), fresh = false;
-function load() {
-  let raw = null;
-  try { raw = localStorage.getItem(KEY); } catch { /* storage is blocked; save() will say so */ }
-  if (raw === null) { fresh = true; return; }
-  let data = null;
-  try { data = clean(JSON.parse(raw)); } catch { /* handled below */ }
-  if (data) state = data;
-  else { try { localStorage.setItem(KEY_BROKEN, raw); } catch { /* nothing more to do */ } setTimeout(() => toast('המידע השמור היה פגום. אפשר לשחזר מקובץ גיבוי.'), 500); }
-}
-function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(state)); fresh = false; return true; }
-  catch { toast('לא הצלחתי לשמור בטלפון. עשה גיבוי לקובץ עכשיו.'); return false; }
-}
+let known = null; /* the text that this window last read or wrote */
+const parsed = (text) => { try { return clean(JSON.parse(text)); } catch { return null; } };
+const isEmpty = (d) => !d || (!d.shifts.length && !d.workers.length && !d.places.length);
 const read = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+
+/* The second place. */
+async function copies(mode, work) {
+  const db = await new Promise((ok, no) => {
+    const r = indexedDB.open('yomit', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('copies');
+    r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); r.onblocked = () => no(new Error('blocked'));
+    setTimeout(() => no(new Error('slow')), 4000);
+  });
+  try {
+    return await new Promise((ok, no) => {
+      const t = db.transaction('copies', mode), q = work(t.objectStore('copies'));
+      t.oncomplete = () => ok(q.result); t.onerror = t.onabort = () => no(t.error);
+    });
+  } finally { db.close(); }
+}
+function mirror() {
+  if (isEmpty(state) || !known) return Promise.resolve();
+  const item = { saved: Date.now(), shifts: state.shifts.length, text: known };
+  return copies('readwrite', (s) => {
+    s.put(item, 'latest'); s.put(item, today());
+    const q = s.getAllKeys();
+    q.onsuccess = () => q.result.filter(goodDate).sort().slice(0, -14).forEach((k) => s.delete(k));
+    return q;
+  }).catch(() => { /* the main copy is saved anyway */ });
+}
+
+function load() {
+  const raw = read(KEY);
+  if (raw === null) return false;
+  const data = parsed(raw);
+  if (!data) { write(KEY_BROKEN, raw); return false; }
+  state = data; known = raw;
+  return true;
+}
+/* Used when the app opens: the main copy, and if there is none, the second one. */
+async function openData() {
+  if (load()) return;
+  const damaged = read(KEY) !== null;
+  let copy = null;
+  try { copy = parsed((await copies('readonly', (s) => s.get('latest')))?.text); } catch { /* there is no second copy */ }
+  if (copy) { state = copy; save(true); setTimeout(() => toast('המשמרות שוחזרו מהעותק האוטומטי'), 900); }
+  else if (damaged) setTimeout(() => toast('המידע השמור היה פגום. אפשר לשחזר מקובץ גיבוי.'), 900);
+  else fresh = read(KEY_NOCODE) === null;
+}
+/* Another window of the app saved something since we last looked: keep the changes of both. */
+function merge(base, mine, theirs) {
+  if (isEmpty(theirs)) return mine;
+  const out = { v: 1 }, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  for (const k of ['places', 'workers', 'shifts']) {
+    const [b, m, t] = [base, mine, theirs].map((d) => new Map((d?.[k] || []).map((x) => [x.id, x])));
+    out[k] = [];
+    for (const id of new Set([...t.keys(), ...m.keys()])) {
+      const x = m.get(id), y = t.get(id), old = b.get(id);
+      if (x && y) out[k].push(old && same(x, old) ? y : x);
+      else if (x) { if (k !== 'shifts' || !old || !same(x, old)) out[k].push(x); }
+      else if (!old || !same(y, old)) out[k].push(y);
+    }
+  }
+  return out;
+}
+function save(replace) {
+  try {
+    const now = localStorage.getItem(KEY);
+    if (!replace && now !== null && now !== known) { const theirs = parsed(now); if (theirs) state = merge(parsed(known), state, theirs); }
+    const text = JSON.stringify(state);
+    localStorage.setItem(KEY, text); known = text; fresh = false;
+    mirror();
+    return true;
+  } catch { toast('לא הצלחתי לשמור בטלפון. עשה גיבוי לקובץ עכשיו.'); return false; }
+}
 const write = (key, value) => { try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); return true; } catch { return false; } };
 
 const worker = (id) => state.workers.find((w) => w.id === id);
@@ -170,6 +236,8 @@ function syncNow() {
   }
 }
 window.addEventListener('popstate', (e) => {
+  /* The link with the code was opened while the app is already open: start again, so the code is used. */
+  if (location.hash.startsWith('#k=')) { location.reload(); return; }
   const to = Number(e.state?.y) || 0;
   if (moving) { clearTimeout(moving); moving = 0; depth = to; sync(); return; }
   const steps = Math.min(depth - to, layers.length);
@@ -252,8 +320,11 @@ function homeScreen() {
     h('button', { class: 'sum-card glass', onclick: show('sum') },
       h('span', { class: 'sum-name' }, `${MONTHS[+now.slice(5, 7) - 1]} עד עכשיו`), h('strong', {}, money(m.all)),
       h('span', { class: 'split' }, stat('שעות', clock(m.min)), stat('עבודה', money(m.wages)), stat('טיפים', money(m.tips)))),
+    state.shifts.length ? null : h('section', { class: 'card glass alert' }, h('h2', {}, 'חסרות המשמרות מדצמבר?'), h('p', {}, 'אפשר להחזיר אותן עם הקוד שבסוף הקישור.'), h('button', { class: 'btn primary', onclick: openCode }, 'להחזיר את המשמרות')),
     h('div', { class: 'tiles' },
-      tile('הוספת משמרת', 'לרשום מי עבד, כמה שעות וכמה טיפ', 'plus', () => { month = now.slice(0, 7); openShift(null); }, 'wide main'),
+      tile('משמרת חדשה', 'לרשום מי עבד, כמה שעות וכמה טיפ', 'plus', () => { month = now.slice(0, 7); openShift(null); }, 'wide main'),
+      tile('עובד חדש', 'להוסיף שם ושכר', 'plus', () => openWorker(null), 'small'),
+      tile('מקום חדש', 'להוסיף מקום עבודה', 'plus', () => openPlace(null), 'small'),
       tile('משמרות','לראות ולתקן ימים קודמים', 'days', show('days')),
       tile('סיכום חודשי', 'כמה כל עובד הרוויח בחודש', 'sum', show('sum')),
       tile('עובדים', 'שמות ושכר לשעה', 'team', show('team')),
@@ -306,12 +377,15 @@ function dayCard(date, shifts) {
       s.rows.map((r) => line(workerName(r.workerId), `${clock(r.min)} שעות`, money(pay(r.min, r.rate)))),
       line('טיפ', '', s.tip === null ? 'לא נרשם' : money(Math.round(s.tip * 100))))),
     workers ? h('div', { class: 'shift' }, h('b', {}, 'סיכום היום לכל עובד'), workers) : null,
-    h('p', { class: 'sums' }, `עבודה ${money(t.wages)} + טיפים ${money(t.tips)} = ${money(t.all)}`));
+    h('p', { class: 'sums' }, `עבודה ${money(t.wages)} + טיפים ${money(t.tips)} = ${money(t.all)}`), addToDay(date));
 }
+const addToDay = (date) => h('button', { class: 'btn plus', onclick: () => openShift(null, null, { date }) }, icon('plus'), 'הוסף משמרת');
 function daysScreen() {
   const list = inMonth(), byDate = new Map();
   for (const s of [...list].sort((a, b) => b.date.localeCompare(a.date))) byDate.set(s.date, [...(byDate.get(s.date) || []), s]);
+  const now = today();
   return [monthBar(), checksBanner(),
+    now.startsWith(month) && !byDate.has(now) ? h('section', { class: 'card glass' }, h('h2', {}, `היום, ${dayName(now)}`), h('p', {}, 'עוד לא נרשמה משמרת.'), addToDay(now)) : null,
     ...[...byDate].map(([d, s]) => dayCard(d, s)),
     list.length ? null : h('section', { class: 'empty glass' }, h('h2', {}, 'אין משמרות בחודש הזה'), h('p', {}, 'לחץ על "משמרת חדשה" כדי להוסיף.')),
     h('button', { class: 'add', onclick: () => openShift(null) }, icon('plus'), 'משמרת חדשה')];
@@ -331,15 +405,16 @@ function sumScreen() {
 const item = (title, sub, open, tag) => h('button', { class: 'item', onclick: open }, h('span', {}, title, ' ', tag ? h('i', { class: 'tag' }, 'לבדוק') : null, h('small', {}, sub)), icon('edit'));
 function teamScreen() {
   const list = state.workers.filter((w) => !w.gone);
-  return [h('section', { class: 'card glass' }, h('p', {}, list.length ? 'לחץ על שם כדי לשנות שכר או למחוק.' : 'עוד אין עובדים.'),
-    list.map((w) => item(w.name, `${money(Math.round(w.rate * 100))} לשעה`, () => openWorker(w)))),
-  h('button', { class: 'btn primary big', onclick: () => openWorker(null) }, '+ עובד חדש')];
+  return [h('button', { class: 'btn primary big', onclick: () => openWorker(null) }, '+ עובד חדש'),
+    h('p', { class: 'hint' }, list.length ? 'לחץ על שם כדי לשנות שכר או למחוק.' : 'עוד אין עובדים.'),
+    ...list.map((w) => h('section', { class: 'card glass' }, item(w.name, `${money(Math.round(w.rate * 100))} לשעה`, () => openWorker(w)),
+      h('button', { class: 'btn plus', onclick: () => openShift(null, null, { workerId: w.id }) }, icon('plus'), 'הוסף משמרת לעובד הזה')))];
 }
 function placesScreen() {
   const list = state.places.filter((p) => !p.gone);
-  return [h('section', { class: 'card glass' }, h('p', {}, list.length ? 'לחץ על מקום כדי לשנות או למחוק.' : 'עוד אין מקומות.'),
-    list.map((p) => item(p.name, p.note, () => openPlace(p), p.checks.length))),
-  h('button', { class: 'btn primary big', onclick: () => openPlace(null) }, '+ מקום חדש')];
+  return [h('button', { class: 'btn primary big', onclick: () => openPlace(null) }, '+ מקום חדש'),
+    h('p', { class: 'hint' }, list.length ? 'לחץ על מקום כדי לשנות או למחוק.' : 'עוד אין מקומות.'),
+    list.length ? h('section', { class: 'card glass' }, list.map((p) => item(p.name, p.note, () => openPlace(p), p.checks.length))) : null];
 }
 function moreScreen() {
   const last = Number(read('yomit.backup.real')) || 0;
@@ -353,6 +428,8 @@ function moreScreen() {
       canShareFile() ? h('button', { class: 'btn', onclick: shareBackup }, 'שליחת הגיבוי (וואטסאפ, מייל)') : null,
       h('p', {}, 'בקובץ יש את כל השמות והסכומים. שלח אותו רק לעצמך או למשפחה.'),
       h('div', { class: 'btn file' }, 'שחזור מקובץ', restore),
+      h('button', { class: 'btn', onclick: openCopies }, 'עותקים אוטומטיים'),
+      h('p', {}, 'הטלפון שומר לבד עותק מכל יום, 14 ימים אחורה.'),
       read(KEY_OLD) ? h('button', { class: 'btn plain', onclick: undoRestore }, 'חזרה למה שהיה לפני השחזור') : null),
     h('section', { class: 'card glass' }, h('h2', {}, 'סיסמה'),
       h('button', { class: 'item', role: 'switch', 'aria-checked': String(always), onclick: () => { write(KEY_ALWAYS, always ? null : '1'); draw(true); } },
@@ -360,18 +437,19 @@ function moreScreen() {
       h('button', { class: 'btn', onclick: changePass }, 'שינוי הסיסמה')),
     standalone() ? null : h('section', { class: 'card glass' }, h('h2', {}, 'התקנה במסך הבית'),
       installEvent ? h('button', { class: 'btn primary', onclick: install }, 'התקנת האפליקציה') : installSteps()),
-    state.shifts.length ? null : h('section', { class: 'card glass' }, h('h2', {}, 'קוד פתיחה'), h('p', {}, 'טוען את הנתונים שהוכנו מראש.'), h('button', { class: 'btn', onclick: openCode }, 'הקלדת קוד')),
+    h('section', { class: 'card glass' }, h('h2', {}, 'המשמרות מדצמבר'), h('p', {}, 'אם חסרות משמרות מההתחלה, אפשר להחזיר אותן עם הקוד שבסוף הקישור.'), h('button', { class: 'btn', onclick: openCode }, 'להחזיר עם קוד')),
     h('p', { class: 'version' }, `יומית, גרסה ${VERSION}. המידע נשמר רק בטלפון.`)];
 }
 
 /* ---------- editing a shift ---------- */
 /* What is being typed is kept too, so nothing is lost if the phone closes the app in the middle. */
-function openShift(shift, unsaved) {
+function openShift(shift, unsaved, start = {}) {
   const isNew = !shift;
   const lastShift = [...state.shifts].sort((a, b) => b.date.localeCompare(a.date))[0];
   const livePlaces = () => state.places.filter((p) => !p.gone);
   const draft = unsaved || (shift ? JSON.parse(JSON.stringify(shift)) : {
-    id: uid(), date: today().startsWith(month) ? today() : `${month}-01`, tip: null, rows: [], checks: [],
+    id: uid(), date: start.date || (start.workerId || today().startsWith(month) ? today() : `${month}-01`), tip: null, checks: [],
+    rows: worker(start.workerId) ? [{ id: uid(), workerId: start.workerId, min: 300, rate: worker(start.workerId).rate }] : [],
     placeId: place(lastShift?.placeId)?.gone === false ? lastShift.placeId : livePlaces()[0]?.id || null,
   });
   const before = unsaved ? JSON.stringify(shift) : JSON.stringify(draft);
@@ -576,16 +654,32 @@ async function restoreFile(file) {
   try { if (file.size < 2e7) { const j = JSON.parse(await file.text()); if (j?.app === 'yomit') data = clean(j.data); } } catch { /* handled below */ }
   if (!data) { toast('זה לא קובץ גיבוי של יומית'); return; }
   if (!await ask('לשחזר מהקובץ?', `בקובץ יש ${data.shifts.length} משמרות. הן יחליפו את ${state.shifts.length} המשמרות שבטלפון.`, 'כן, לשחזר')) return;
-  try { localStorage.setItem(KEY_OLD, JSON.stringify(state)); } catch { /* the restore itself matters more */ }
+  replaceAll(data);
+}
+function replaceAll(data) {
+  write(KEY_OLD, JSON.stringify(state));
   const old = state; state = data;
-  if (!save()) { state = old; return; }
+  if (!save(true)) { state = old; return; }
   draw(true); toast('השחזור הצליח');
+}
+async function openCopies() {
+  let list = [];
+  try {
+    const keys = (await copies('readonly', (s) => s.getAllKeys())).filter(goodDate).sort().reverse();
+    for (const k of keys) list.push([k, await copies('readonly', (s) => s.get(k))]);
+  } catch { list = []; }
+  const win = sheet('עותקים אוטומטיים', h('div', {}, h('p', {}, list.length ? 'לחץ על יום כדי לחזור למה שהיה שמור בו.' : 'עוד אין עותקים.'),
+    list.map(([k, c]) => item(dayName(k), `${c.shifts} משמרות`, async () => {
+      const data = parsed(c.text);
+      if (!data) { toast('העותק הזה פגום'); return; }
+      if (await ask('לחזור לעותק הזה?', `${dayName(k)}: ${data.shifts.length} משמרות. הן יחליפו את ${state.shifts.length} המשמרות שיש עכשיו.`, 'כן, לחזור')) { win.close(); replaceAll(data); }
+    })), h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
 }
 async function undoRestore() {
   let data = null;
   try { data = clean(JSON.parse(read(KEY_OLD))); } catch { /* handled below */ }
   if (!data || !await ask('לחזור למה שהיה?', `יחזרו ${data.shifts.length} המשמרות שהיו לפני השחזור.`, 'כן, לחזור')) return;
-  const now = JSON.stringify(state); state = data; save();
+  const now = JSON.stringify(state); state = data; save(true);
   try { localStorage.setItem(KEY_OLD, now); } catch { /* fine */ }
   draw(true); toast('חזרנו למה שהיה');
 }
@@ -616,22 +710,54 @@ function expand(s) {
     })),
   });
 }
+/* The prepared shifts that are not in the app: neither the same one, nor one that was typed again by hand. */
+function missingFrom(data) {
+  const mark = (s, d) => `${s.date} ${s.rows.map((r) => `${d.workers.find((w) => w.id === r.workerId)?.name || ''}${r.min}`).sort().join()}`;
+  const ids = new Set(state.shifts.map((s) => s.id)), marks = new Set(state.shifts.map((s) => mark(s, state)));
+  return data.shifts.filter((s) => !ids.has(s.id) && !marks.has(mark(s, data)));
+}
+/* Adds shifts and never replaces any. Workers and places with the same name are not added twice. */
+function addShifts(data, shifts) {
+  const next = JSON.parse(JSON.stringify(state)), to = {};
+  for (const k of ['workers', 'places']) for (const x of data[k]) {
+    const here = next[k].find((y) => y.id === x.id) || next[k].find((y) => !y.gone && y.name === x.name);
+    if (!here) next[k].push(x);
+    to[x.id] = (here || x).id;
+  }
+  next.shifts.push(...shifts.map((s) => ({ ...s, placeId: to[s.placeId] || null, rows: s.rows.map((r) => ({ ...r, workerId: to[r.workerId] || null })) })));
+  const old = state; state = next;
+  if (save()) return true;
+  state = old; return false;
+}
+/* The code from the link stays on the phone until the shifts are really saved. Returns how many were added. */
+async function usePendingCode() {
+  const code = read(KEY_CODE);
+  if (!code) return 0;
+  const data = await unlock(code);
+  const missing = data ? missingFrom(data) : [];
+  /* If some of the prepared shifts are here, the others were deleted on purpose, so they don't come back by themselves. */
+  const add = missing.length && missing.length === data.shifts.length;
+  if (add && !addShifts(data, missing)) return 0;
+  write(KEY_CODE, null);
+  if (!data) toast('הקוד שבקישור לא נכון');
+  return add ? missing.length : 0;
+}
 async function useCode(code) {
   let data;
   try { data = await unlock(code); } catch { return 'לא הצלחתי לטעון. בדוק שיש אינטרנט ונסה שוב.'; }
   if (!data) return 'הקוד לא נכון. בדוק ונסה שוב.';
-  if (state.shifts.length) return 'כבר יש משמרות בטלפון, אז לא החלפתי אותן.';
-  state = data;
-  if (!save()) return 'לא הצלחתי לשמור בטלפון.';
-  month = [...data.shifts].map((s) => s.date).sort().at(-1).slice(0, 7);
-  write(KEY_DRAFT, null); go('home'); toast(`נטענו ${data.shifts.length} משמרות`);
+  const missing = missingFrom(data);
+  if (!missing.length) return 'כל המשמרות מדצמבר כבר נמצאות באפליקציה.';
+  if (state.shifts.length && !await ask('להוסיף את המשמרות החסרות?', `חסרות ${missing.length} משמרות מדצמבר. הן יתווספו, ומה שכבר רשום לא ישתנה.`, 'כן, להוסיף')) return 'לא הוספתי כלום.';
+  if (!addShifts(data, missing)) return 'לא הצלחתי לשמור בטלפון.';
+  go('home'); toast(`נוספו ${missing.length} משמרות`);
   return '';
 }
 function openCode() {
   const code = h('input', { type: 'text', id: 'f-code', dir: 'ltr', autocomplete: 'off', autocapitalize: 'none', spellcheck: false, placeholder: 'xxxx-xxxx-xxxx' }), error = h('p', { class: 'error', role: 'alert' });
   const start = h('button', { class: 'btn primary', onclick: async () => { start.disabled = true; error.textContent = ''; const bad = await useCode(code.value); start.disabled = false; if (bad) error.textContent = bad; else win.close(); } }, 'פתיחה');
-  const win = sheet('ברוך הבא ליומית', h('div', {}, h('p', {}, 'יש לך קוד פתיחה? הקלד אותו והמשמרות שכבר רשמת ייטענו.'), h('label', { for: 'f-code' }, 'קוד פתיחה'), code, error, start,
-    h('button', { class: 'btn plain', onclick: () => { save(); win.close(); } }, 'להתחיל בלי קוד')));
+  const win = sheet(state.shifts.length ? 'המשמרות מדצמבר' : 'ברוך הבא ליומית', h('div', {}, h('p', {}, 'הקלד את הקוד שבסוף הקישור, והמשמרות מדצמבר ייטענו.'), h('label', { for: 'f-code' }, 'קוד פתיחה'), code, error, start,
+    h('button', { class: 'btn plain', onclick: () => { write(KEY_NOCODE, '1'); fresh = false; win.close(); } }, state.shifts.length ? 'סגירה' : 'להמשיך בלי קוד')));
 }
 
 /* ---------- the password ---------- */
@@ -750,19 +876,24 @@ let ready = false;
 async function start() {
   /* The code leaves the address at once, so it isn't seen or copied by mistake. */
   const linkCode = location.hash.match(/^#k=([\w-]{12,20})$/)?.[1];
-  if (location.hash) history.replaceState(history.state, '', location.pathname);
+  const codeKept = linkCode ? write(KEY_CODE, linkCode) : true;
+  if (location.hash && codeKept) history.replaceState(history.state, '', location.pathname);
   sync();
   $('nav')?.remove();
-  load();
+  await openData();
+  mirror();
   if ('serviceWorker' in navigator) {
     const had = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) reload(); });
     navigator.serviceWorker.register('sw.js').then((r) => { worker2 = r; }).catch(() => {});
   }
+  /* The shifts are loaded and saved while the password is being typed, so closing the app here loses nothing. */
+  const adding = usePendingCode().catch(() => { toast('המשמרות עוד לא נטענו. פתח שוב כשיש אינטרנט.'); return 0; });
   if (!savedPass() || read(KEY_PASSOK) !== '1' || read(KEY_ALWAYS) === '1') await lockScreen();
   ready = true; draw();
-  if (linkCode && !state.shifts.length) { const bad = await useCode(linkCode); if (bad) { toast(bad); if (fresh) openCode(); } }
-  else if (fresh) openCode();
+  const pending = read(KEY_CODE) !== null, added = await adding;
+  if (added) { draw(true); toast(`נטענו ${added} משמרות`); }
+  if (fresh && !pending) openCode();
   else if (read(KEY_DRAFT)) resumeDraft();
   navigator.storage?.persist?.().catch(() => {});
 }

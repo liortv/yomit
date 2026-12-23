@@ -196,6 +196,21 @@ select option { background: #0F302A; color: #fff; }
 .shift-place { overflow-wrap: anywhere; } .shift-place small, .shift-place .tag { flex: none; }
 .chips [aria-pressed=true] { background: var(--main); border-color: var(--mint); font-weight: 700; }
 
+/* ---------- the shared schedule ---------- */
+.team-tile { width: 100%; margin-bottom: 14px; border-color: rgb(111 240 200 / .55); } .team-tile > svg { color: var(--mint); }
+.month small { display: block; font-size: 15px; font-weight: 400; color: var(--dim); }
+.weeks { margin-bottom: 14px; } .weeks button { flex: 1; }
+.is-open { border-color: var(--mint); }
+.slot .top b { font-size: 21px; font-variant-numeric: tabular-nums; } .slot > div { overflow-wrap: anywhere; }
+.slot.mine { background: rgb(13 124 96 / .55); box-shadow: inset 0 0 0 2px var(--mint); }
+.tag.free { background: var(--mint); color: #05251B; } .slot .tag { flex: none; }
+.names { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; } .names span { padding: 3px 12px; border-radius: 14px; background: var(--faint); border: 1px solid var(--line); max-width: 100%; } .names .me { background: var(--mint); color: #05251B; font-weight: 700; } .names small { color: var(--dim); font-size: 16px; }
+.need { display: grid; grid-template-columns: 64px 1fr 64px; align-items: center; text-align: center; } .need b { font-size: 28px; } .need button { height: 54px; border-radius: 16px; font-size: 28px; line-height: 1; background: var(--main); }
+.person { margin: 6px 0; padding-inline-start: 14px; border-radius: 16px; background: var(--faint); } .person span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.row .top small { color: var(--dim); font-size: 15px; text-align: end; } .row .top b { overflow-wrap: anywhere; min-width: 0; }
+input[type=time] { font-size: 21px; text-align: center; }
+.lock-box .tiles { text-align: start; } .lock-box .tile p { margin: 0; }
+
 /* ---------- windows ---------- */
 dialog {
   position: fixed; inset: auto 0 var(--kb, 0px); width: 100%; max-width: 600px; max-height: calc(94dvh - var(--kb, 0px)); margin: 0 auto; padding: 20px 16px calc(18px + var(--bottom)); overflow-y: auto; overscroll-behavior: contain;

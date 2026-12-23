@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 4;
+const VERSION = 5;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -239,7 +239,7 @@ function syncNow() {
 }
 window.addEventListener('popstate', (e) => {
   /* The link with the code was opened while the app is already open: start again, so the code is used. */
-  if (location.hash.startsWith('#k=')) { location.reload(); return; }
+  if (/^#(k=|t)/.test(location.hash)) { location.reload(); return; }
   const to = Number(e.state?.y) || 0;
   if (moving) { clearTimeout(moving); moving = 0; depth = to; sync(); return; }
   const steps = Math.min(depth - to, layers.length);
@@ -285,7 +285,7 @@ function ask(title, text, yes, danger) {
 }
 
 /* ---------- screens ---------- */
-const TITLES = { home: 'יומית', days: 'כל המשמרות', sum: 'סיכום חודשי', team: 'עובדים', places: 'מקומות עבודה', more: 'הגדרות' };
+const TITLES = { sidur: 'סידור עבודה', home: 'יומית', days: 'כל המשמרות', sum: 'סיכום חודשי', team: 'עובדים', places: 'מקומות עבודה', more: 'הגדרות' };
 let tab = 'home', month = today().slice(0, 7), installEvent = null;
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -294,8 +294,8 @@ const inMonth = () => state.shifts.filter((s) => s.date.startsWith(month));
 function draw(still) {
   const main = $('main');
   main.className = still ? 'still' : '';
-  main.replaceChildren(...{ home: homeScreen, days: daysScreen, sum: sumScreen, team: teamScreen, places: placesScreen, more: moreScreen }[tab]().filter(Boolean));
-  document.querySelector('header').replaceChildren(tab === 'home' ? h('img', { src: 'icon-192.png', alt: '', width: '42', height: '42' })
+  main.replaceChildren(...{ home: homeScreen, days: daysScreen, sum: sumScreen, team: teamScreen, places: placesScreen, more: moreScreen, sidur: sidurScreen }[tab]().filter(Boolean));
+  document.querySelector('header').replaceChildren(tab === 'home' || teamShell ? h('img', { src: 'icon-192.png', alt: '', width: '42', height: '42' })
     : h('button', { class: 'back', onclick: () => go('home') }, icon('right'), 'חזרה'), h('h1', { id: 'title' }, TITLES[tab]));
 }
 function go(to) {
@@ -322,7 +322,9 @@ function homeScreen() {
     h('button', { class: 'sum-card glass', onclick: show('sum') },
       h('span', { class: 'sum-name' }, `${MONTHS[+now.slice(5, 7) - 1]} עד עכשיו`), h('strong', {}, money(m.all)),
       h('span', { class: 'split' }, stat('שעות', clock(m.min)), stat('עבודה', money(m.wages)), stat('טיפים', money(m.tips)))),
-    state.shifts.length ? null : h('section', { class: 'card glass alert' }, h('h2', {}, 'חסרות המשמרות מדצמבר?'), h('p', {}, 'אפשר להחזיר אותן עם הקוד שבסוף הקישור.'), h('button', { class: 'btn primary', onclick: openCode }, 'להחזיר את המשמרות')),
+    teamOn() ? h('button', { class: 'tile glass wide team-tile', onclick: openTeam }, icon('team'), h('span', {}, h('strong', {}, 'סידור עבודה'), h('small', {}, 'משותף לכולם: מי עובד ומתי, ולבחור משמרות'))) : null,
+    teamOn() ? h('p', { class: 'hint' }, 'השעות שלי. רק אתה רואה, רק בטלפון הזה:') : null,
+    state.shifts.length || read(KEY_MODE) === 'team' ? null : h('section', { class: 'card glass alert' }, h('h2', {}, 'חסרות המשמרות מדצמבר?'), h('p', {}, 'אפשר להחזיר אותן עם הקוד שבסוף הקישור.'), h('button', { class: 'btn primary', onclick: openCode }, 'להחזיר את המשמרות')),
     h('div', { class: 'tiles' },
       tile('משמרת חדשה', 'לרשום מי עבד, כמה שעות וכמה טיפ', 'plus', () => { month = now.slice(0, 7); openShift(null); }, 'wide main'),
       tile('עובד חדש', 'להוסיף שם ושכר', 'plus', () => openWorker(null), 'small'),
@@ -346,7 +348,7 @@ async function install() {
   const e = installEvent; installEvent = null;
   let yes = false;
   try { await e.prompt(); yes = (await e.userChoice).outcome === 'accepted'; if (!yes) write(KEY_LATER, String(Date.now())); } catch { toast('ההתקנה לא נפתחה. אפשר להתקין מהתפריט של כרום.'); }
-  if (ready) draw(true);
+  if (ready || teamShell) draw(true);
   return yes;
 }
 
@@ -382,10 +384,10 @@ function guideSteps(kind) {
 /* Shown on the first visit, and from the settings. The promise ends when the window is closed. */
 function openGuide(kind = phone) {
   const box = h('div', {});
-  const win = sheet('יומית במסך הבית', box);
+  const win = sheet('יומית במסך הבית', box), forTeam = teamShell || tab === 'sidur', link = forTeam ? teamLink() : null;
   const seen = () => { write(KEY_GUIDE, '1'); write(KEY_LATER, String(Date.now())); };
   const copyLink = async () => {
-    try { await navigator.clipboard.writeText(location.origin + location.pathname + (linkCode ? `#k=${linkCode}` : '')); toast('הקישור הועתק'); } catch { toast('ההעתקה לא הצליחה. פתח שוב את הקישור שקיבלת.'); }
+    try { await navigator.clipboard.writeText(location.origin + location.pathname + (forTeam ? linkOf(link) : linkCode ? `#k=${linkCode}` : '')); toast('הקישור הועתק'); } catch { toast('ההעתקה לא הצליחה. פתח שוב את הקישור שקיבלת.'); }
   };
   guideDraw = () => {
     const own = state.shifts.some((s) => !/^s\d+$/.test(s.id)), last = h('button', { class: 'btn', onclick: () => { seen(); win.close(); } }, 'אחר כך');
@@ -396,12 +398,13 @@ function openGuide(kind = phone) {
       : [wrongBrowser && kind === phone ? h('div', { class: 'check' }, h('b', {}, kind === 'iphone' ? 'קודם פותחים בספארי' : 'קודם פותחים בכרום'), h('p', {}, kind === 'iphone' ? 'העתק את הקישור, פתח את ספארי והדבק אותו למעלה.' : 'העתק את הקישור, פתח את כרום והדבק אותו למעלה.'), h('button', { class: 'btn primary', onclick: copyLink }, 'העתקת הקישור')) : null,
         h('ol', { class: 'guide' }, ...guideSteps(kind)),
         /* The iPhone gives the installed app a storage of its own, so it has to be opened with the code once more. */
-        kind === 'iphone' ? h('div', { class: 'check' }, h('b', {}, 'בפתיחה הראשונה מהאייקון'), h('p', {}, 'באייפון האפליקציה שבמסך הבית מתחילה מחדש: בוחרים סיסמה ומקלידים את הקוד', linkCode ? ':' : ' שבסוף הקישור.'), linkCode ? h('p', { class: 'code', dir: 'ltr' }, linkCode) : null,
+        kind === 'iphone' && forTeam ? h('div', { class: 'check' }, h('b', {}, 'אחרי ההתקנה'), h('p', {}, 'פתח את יומית מהאייקון, לחץ "סידור עבודה", והקלד שם את השם והקוד שקיבלת.'), link?.code ? h('p', {}, `השם: ${link.name}`) : null, link?.code ? h('p', { class: 'code', dir: 'ltr' }, niceCode(link.code)) : null)
+        : kind === 'iphone' ? h('div', { class: 'check' }, h('b', {}, 'בפתיחה הראשונה מהאייקון'), h('p', {}, 'באייפון האפליקציה שבמסך הבית מתחילה מחדש: בוחרים סיסמה ומקלידים את הקוד', linkCode ? ':' : ' שבסוף הקישור.'), linkCode ? h('p', { class: 'code', dir: 'ltr' }, linkCode) : null,
           own ? h('p', {}, 'משמרות שהוספת כאן לא עוברות לבד. עשה קודם גיבוי בהגדרות, ושחזר אותו באפליקציה.') : null) : null];
     box.replaceChildren(...[top, ...parts, last].filter(Boolean));
   };
   guideDraw();
-  return new Promise((done) => win.el.addEventListener('close', () => { guideDraw = null; seen(); if (ready && !document.querySelector('dialog[open]')) draw(true); done(); }));
+  return new Promise((done) => win.el.addEventListener('close', () => { guideDraw = null; seen(); if ((ready || teamShell) && !document.querySelector('dialog[open]')) draw(true); done(); }));
 }
 
 const monthBar = () => h('div', { class: 'month glass' },
@@ -915,8 +918,8 @@ document.addEventListener('pointerdown', (e) => {
   Object.assign(i.style, { width: `${size}px`, height: `${size}px`, left: `${e.clientX - box.left - size / 2}px`, top: `${e.clientY - box.top - size / 2}px` });
   b.append(i); setTimeout(() => i.remove(), 650);
 }, { passive: true });
-window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; write(KEY_INSTALLED, null); guideDraw?.(); if (ready && (tab === 'more' || tab === 'home')) draw(true); });
-window.addEventListener('appinstalled', () => { installEvent = null; write(KEY_INSTALLED, '1'); toast('האפליקציה הותקנה. היא במסך הבית.'); if (ready) draw(true); });
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; write(KEY_INSTALLED, null); guideDraw?.(); if ((ready || teamShell) && ['more', 'home', 'sidur'].includes(tab) && !document.querySelector('dialog[open]') && !document.activeElement?.matches('input')) draw(true); });
+window.addEventListener('appinstalled', () => { installEvent = null; write(KEY_INSTALLED, '1'); toast('האפליקציה הותקנה. היא במסך הבית.'); if (ready || teamShell) draw(true); });
 window.addEventListener('storage', (e) => { if (e.key === KEY && ready && !document.querySelector('dialog[open]')) { load(); draw(true); } });
 
 /* Coming back to the app: a new day needs a new summary, and there may be a new version. */
@@ -936,6 +939,7 @@ async function start() {
   /* The code leaves the address at once, so it isn't seen or copied by mistake. */
   linkCode = location.hash.match(/^#k=([\w-]{12,20})$/)?.[1];
   const codeKept = linkCode ? write(KEY_CODE, linkCode) : true;
+  const fromTeam = teamOn() && takeTeamLink(location.hash);
   if (location.hash && codeKept) history.replaceState(history.state, '', location.pathname);
   sync();
   $('nav')?.remove();
@@ -949,14 +953,22 @@ async function start() {
   /* The shifts are loaded and saved while the password is being typed, so closing the app here loses nothing. */
   const adding = usePendingCode().catch(() => { toast('המשמרות עוד לא נטענו. פתח שוב כשיש אינטרנט.'); return 0; });
   /* The guide comes once. On the iPhone it is before the password, because there the installed app asks for one again. */
-  const guide = !await isInstalled() && read(KEY_GUIDE) === null && phone !== 'other';
+  let guide = !await isInstalled() && read(KEY_GUIDE) === null && phone !== 'other';
+  /* Who comes only for the schedule gets it at once, without a password. A phone that has hours on it always opens with the hours. */
+  if (teamOn()) {
+    const mine = !isEmpty(state) || !!savedPass() || read(KEY_CODE) !== null || !!linkCode;
+    if (fromTeam && !mine) write(KEY_MODE, 'team');
+    const part = read(KEY_MODE) || (mine ? 'mine' : await choosePart());
+    if (part === 'team') { const left = showTeam(); if (guide) { guide = false; await openGuide(); } await left; }
+  }
   if (guide && apple) await openGuide();
   if (!savedPass() || read(KEY_PASSOK) !== '1' || read(KEY_ALWAYS) === '1') await lockScreen();
   ready = true; draw();
   const pending = read(KEY_CODE) !== null, added = await adding;
   if (added) { draw(true); toast(`נטענו ${added} משמרות`); }
   if (guide && !apple) await openGuide();
-  if (fresh && !pending) openCode();
+  if (fromTeam && !teamShell && read(KEY_MODE) !== 'team') { openTeam(); return; }
+  if (fresh && !pending && read(KEY_MODE) !== 'team') openCode();
   else if (read(KEY_DRAFT)) resumeDraft();
   navigator.storage?.persist?.().catch(() => {});
 }

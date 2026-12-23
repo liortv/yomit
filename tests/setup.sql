@@ -1,14 +1,17 @@
 -- יומית: השרת של סידור העבודה (Supabase, SQL Editor).
--- מדביקים הכול ולוחצים Run. בסוף מופיע קוד המנהל, פעם אחת בלבד.
--- אפשר להריץ שוב: שום דבר לא נמחק וקוד המנהל לא משתנה.
+-- מדביקים הכול ולוחצים Run. בסוף מופיעים קוד המתכנת וקוד המנהל, פעם אחת בלבד.
+-- אפשר להריץ שוב: שום דבר לא נמחק והקודים לא משתנים.
 --
 -- How it is protected:
 -- 1. The tables are in a schema that the internet can't reach. The only way in is the functions public.yomit_*.
 -- 2. The schedule has names only. Its functions check who is asking and what that person may do.
--- 3. Hours, wages and tips are in tables of their own, with Row Level Security: the database itself gives a worker
---    only the rows of that worker, and lets only the manager write. The functions that touch them have no special
---    rights (security invoker), so even a mistake in a function can't show one worker the wage of another.
--- There are no codes or passwords in this file. The manager's code is made when it runs, and only its mark is kept.
+-- 3. Everything private (hours, wages, tips, groups) has Row Level Security: the database itself decides which rows each
+--    person gets. The functions that read it have no special rights (security invoker), so even a mistake in a function
+--    can't show one worker the wage of another.
+-- 4. The ranks: dev (sees everything, and the only one who appoints a manager), manager (everything else),
+--    leader (only the workers in the groups the manager gave, and only what the manager ticked), worker (only themselves).
+--    Hours and wages are two tables, because a leader may be allowed to see one and not the other.
+-- There are no codes or passwords in this file. The codes are made when it runs, and only their marks are kept.
 
 create schema if not exists yomit;
 
@@ -39,18 +42,22 @@ begin
 end $$;
 
 create or replace function yomit.new_code(p_role text) returns text language sql volatile set search_path = '' as
-$$ select case when p_role = 'manager' then yomit.random_text(12, '23456789abcdefghjklmnpqrstuvwxyz') else yomit.random_text(9, '0123456789') end $$;
+$$ select case when p_role in ('dev', 'manager') then yomit.random_text(12, '23456789abcdefghjklmnpqrstuvwxyz') else yomit.random_text(9, '0123456789') end $$;
 
 -- ---------- tables ----------
 create table if not exists yomit.people (
   id uuid primary key default gen_random_uuid(),
   name text not null check (char_length(name) between 1 and 40),
-  role text not null default 'worker' check (role in ('worker', 'manager')),
+  role text not null default 'worker',
   code_hash text unique,
   active boolean not null default true,
   created timestamptz not null default now()
 );
 create unique index if not exists people_name on yomit.people (yomit.plain(name)) where active;
+alter table yomit.people drop constraint if exists people_role_check;
+alter table yomit.people add constraint people_role_check check (role in ('worker', 'leader', 'manager', 'dev'));
+-- There is never more than one manager and one dev, whatever the functions do.
+create unique index if not exists people_top on yomit.people (role) where active and role in ('manager', 'dev');
 
 create table if not exists yomit.devices (
   id uuid primary key default gen_random_uuid(),
@@ -62,6 +69,7 @@ create table if not exists yomit.devices (
   created timestamptz not null default now(),
   seen timestamptz not null default now()
 );
+alter table yomit.devices add column if not exists app int; -- the version of the app on that phone
 -- A worker can never have two connected phones, whatever the functions do.
 create unique index if not exists devices_one on yomit.devices (person_id) where status = 'ok' and single;
 
@@ -99,8 +107,24 @@ create table if not exists yomit.backups (
   data jsonb not null
 );
 create unique index if not exists backups_day on yomit.backups (day) where kind = 'daily';
--- Hours, wages and tips. Money is in whole agorot. "source" and "shift" are the names of the row and of the shift on the
--- manager's phone, so sending the same thing twice never doubles it. "tip" is the part that this person got.
+-- A group has one leader, and the manager decides who is in it and what the leader sees. Wages can't be seen without hours.
+create table if not exists yomit.groups (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (char_length(name) between 1 and 40),
+  leader_id uuid references yomit.people (id),
+  see_shifts boolean not null default true,
+  see_hours boolean not null default false,
+  see_wages boolean not null default false,
+  created timestamptz not null default now(),
+  check (see_hours or not see_wages)
+);
+create table if not exists yomit.members (
+  group_id uuid not null references yomit.groups (id) on delete cascade,
+  person_id uuid not null references yomit.people (id),
+  primary key (group_id, person_id)
+);
+-- "source" and "shift" are the names of the row and of the shift on the manager's phone, so sending the same thing twice
+-- never doubles it.
 create table if not exists yomit.hours (
   id uuid primary key default gen_random_uuid(),
   source text not null unique check (source ~ '^[\w-]{1,40}/[\w-]{1,40}$'),
@@ -110,14 +134,26 @@ create table if not exists yomit.hours (
   place text not null default '' check (char_length(place) <= 60),
   day date not null check (day between '2020-01-01' and '2099-12-31'),
   minutes int not null check (minutes between 0 and 1440),
-  rate int not null check (rate between 0 and 999900),
-  tip int check (tip between 0 and 99999900),
   gone_at timestamptz,
   at timestamptz not null default now()
 );
 create index if not exists hours_day on yomit.hours (day);
 create index if not exists hours_shift on yomit.hours (shift);
--- The whole tip of a shift, before it is shared out. Only the manager sees it.
+-- Money is in whole agorot. "tip" is the part of the tip that this person got.
+create table if not exists yomit.wages (
+  hour_id uuid primary key references yomit.hours (id),
+  rate int not null check (rate between 0 and 999900),
+  tip int check (tip between 0 and 99999900)
+);
+-- Before version 8 the wage was inside the table of the hours. It moves here, and nothing is lost.
+do $$
+begin
+  if exists (select from information_schema.columns where table_schema = 'yomit' and table_name = 'hours' and column_name = 'rate') then
+    insert into yomit.wages (hour_id, rate, tip) select id, rate, tip from yomit.hours on conflict do nothing;
+    alter table yomit.hours drop column rate, drop column tip;
+  end if;
+end $$;
+-- The whole tip of a shift, before it is shared out. Only the manager and the dev see it.
 create table if not exists yomit.tips (
   shift text primary key check (shift ~ '^[\w-]{1,40}$'),
   day date not null check (day between '2020-01-01' and '2099-12-31'),
@@ -135,7 +171,10 @@ create or replace function yomit.snapshot() returns jsonb language sql stable se
     'shifts', coalesce((select jsonb_agg(to_jsonb(s)) from yomit.shifts s), '[]'),
     'picks', coalesce((select jsonb_agg(to_jsonb(p)) from yomit.picks p where p.gone_at is null), '[]'),
     'hours', coalesce((select jsonb_agg(to_jsonb(x)) from yomit.hours x where x.gone_at is null), '[]'),
+    'wages', coalesce((select jsonb_agg(to_jsonb(x)) from yomit.wages x join yomit.hours y on y.id = x.hour_id where y.gone_at is null), '[]'),
     'tips', coalesce((select jsonb_agg(to_jsonb(x)) from yomit.tips x), '[]'),
+    'groups', coalesce((select jsonb_agg(to_jsonb(x)) from yomit.groups x), '[]'),
+    'members', coalesce((select jsonb_agg(to_jsonb(x)) from yomit.members x), '[]'),
     'people', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'role', p.role, 'active', p.active)) from yomit.people p), '[]'))
 $$;
 
@@ -150,11 +189,12 @@ begin
 end $$;
 
 -- ---------- who is asking ----------
+-- Asking for 'manager' is also answered by the dev, who is above. Asking for any other rank is exact.
 create or replace function yomit.who(p_token text, p_role text default null) returns yomit.people language plpgsql stable set search_path = '' as $$
 declare v yomit.people;
 begin
   select p.* into v from yomit.devices d join yomit.people p on p.id = d.person_id
-    where d.token_hash = yomit.mark(p_token) and d.status = 'ok' and p.active and (p_role is null or p.role = p_role);
+    where d.token_hash = yomit.mark(p_token) and d.status = 'ok' and p.active and (p_role is null or p.role = p_role or (p_role = 'manager' and p.role = 'dev'));
   return v;
 end $$;
 
@@ -180,7 +220,7 @@ begin
     or (select count(*) from yomit.tries where at > now() - interval '1 hour') >= 300 then return yomit.err('slow'); end if;
   v_code := lower(regexp_replace(left(coalesce(p_code, ''), 60), '[^0-9A-Za-z]', '', 'g'));
   select * into v from yomit.people where code_hash = yomit.mark(v_code) and active for update;
-  if v.id is null or (v.role = 'worker' and yomit.plain(v.name) <> yomit.plain(left(p_name, 80))) then
+  if v.id is null or (v.role in ('worker', 'leader') and yomit.plain(v.name) <> yomit.plain(left(p_name, 80))) then
     insert into yomit.tries (ip) values (v_ip);
     return yomit.err('wrong');
   end if;
@@ -189,16 +229,18 @@ begin
     if d.person_id <> v.id or d.status = 'off' then return yomit.err('again'); end if;
     return jsonb_build_object('status', d.status, 'name', v.name, 'role', v.role);
   end if;
-  v_status := case when v.role = 'worker' and exists (select from yomit.devices where person_id = v.id and status = 'ok') then 'waiting' else 'ok' end;
+  v_status := case when v.role in ('worker', 'leader') and exists (select from yomit.devices where person_id = v.id and status = 'ok') then 'waiting' else 'ok' end;
   update yomit.devices set status = 'off' where person_id = v.id and status = 'waiting'
     and id not in (select id from yomit.devices where person_id = v.id and status = 'waiting' order by created desc limit 2);
-  insert into yomit.devices (person_id, token_hash, label, single, status) values (v.id, yomit.mark(p_token), yomit.tidy(p_label, 40), v.role = 'worker', v_status);
+  insert into yomit.devices (person_id, token_hash, label, single, status) values (v.id, yomit.mark(p_token), yomit.tidy(p_label, 40), v.role in ('worker', 'leader'), v_status);
   perform yomit.note(v.id, 'login', jsonb_build_object('status', v_status));
   return jsonb_build_object('status', v_status, 'name', v.name, 'role', v.role);
 end $$;
 
 -- ---------- what everyone sees ----------
-create or replace function public.yomit_state(p_token text, p_week date default null) returns jsonb
+create or replace function yomit.version() returns int language sql immutable set search_path = '' as $$ select 8 $$;
+drop function if exists public.yomit_state(text, date); -- the one from before version 8
+create or replace function public.yomit_state(p_token text, p_week date default null, p_app int default null) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
 declare v yomit.people; d yomit.devices; v_week date; v_state text; boss boolean; v_out jsonb;
 begin
@@ -207,10 +249,10 @@ begin
   select * into v from yomit.people where id = d.person_id and active;
   if v.id is null then return yomit.err('out'); end if;
   if d.status = 'waiting' then return jsonb_build_object('status', 'waiting', 'name', v.name); end if;
-  if d.seen < now() - interval '1 hour' then update yomit.devices set seen = now() where id = d.id; end if;
+  if d.seen < now() - interval '1 hour' or d.app is distinct from coalesce(p_app, d.app) then update yomit.devices set seen = now(), app = coalesce(p_app, app) where id = d.id; end if;
   -- The timer of the server makes the backup. This is a second way, in case the timer stops.
   if not exists (select from yomit.backups where kind = 'daily' and at > now() - interval '1 hour') then perform yomit.backup(); end if;
-  boss := v.role = 'manager';
+  boss := v.role in ('manager', 'dev');
   v_week := yomit.week_of(coalesce(p_week, yomit.now_here()::date));
   select state into v_state from yomit.weeks where start = v_week;
   v_out := jsonb_build_object('status', 'ok', 'me', jsonb_build_object('name', v.name, 'role', v.role),
@@ -224,9 +266,17 @@ begin
       from yomit.shifts s where s.week = v_week and not s.gone and (boss or v_state <> 'draft')), '[]'));
   if boss then
     v_out := v_out || jsonb_build_object('people', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'role', p.role, 'mine', p.id = v.id,
-        'phone', (select x.label from yomit.devices x where x.person_id = p.id and x.status = 'ok' order by x.seen desc limit 1),
+        'phone', case when p.role <> 'dev' or v.role = 'dev' then (select x.label from yomit.devices x where x.person_id = p.id and x.status = 'ok' order by x.seen desc limit 1) end,
         'waiting', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'label', x.label, 'at', x.created) order by x.created) from yomit.devices x where x.person_id = p.id and x.status = 'waiting'), '[]'))
-      order by p.role, p.name) from yomit.people p where p.active), '[]'));
+      order by array_position(array['dev', 'manager', 'leader', 'worker'], p.role), p.name) from yomit.people p where p.active), '[]'),
+      'groups', coalesce((select jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name, 'leader', g.leader_id, 'shifts', g.see_shifts, 'hours', g.see_hours, 'wages', g.see_wages,
+        'members', coalesce((select jsonb_agg(m.person_id) from yomit.members m where m.group_id = g.id), '[]')) order by g.name, g.id) from yomit.groups g), '[]'));
+  end if;
+  if v.role = 'dev' then
+    v_out := v_out || jsonb_build_object('dev', jsonb_build_object('server', yomit.version(),
+      'visit', (select to_char(a.at at time zone 'Asia/Jerusalem', 'YYYY-MM-DD"T"HH24:MI') from yomit.alive a),
+      'backup', (select to_char(max(b.at) at time zone 'Asia/Jerusalem', 'YYYY-MM-DD"T"HH24:MI') from yomit.backups b where b.kind = 'daily'),
+      'phones', coalesce((select jsonb_agg(jsonb_build_object('name', p.name, 'label', x.label, 'app', x.app, 'seen', x.seen at time zone 'Asia/Jerusalem') order by x.seen desc) from yomit.devices x join yomit.people p on p.id = x.person_id where x.status = 'ok' and p.active), '[]')));
   end if;
   return v_out;
 end $$;
@@ -279,7 +329,7 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
--- ---------- only the manager ----------
+-- ---------- only the manager (and the dev) ----------
 create or replace function public.yomit_assign(p_token text, p_shift uuid, p_person uuid, p_on boolean) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
 declare v yomit.people := yomit.who(p_token, 'manager');
@@ -385,7 +435,8 @@ declare v yomit.people := yomit.who(p_token, 'manager'); p yomit.people; v_code 
 begin
   if v.id is null then return yomit.err('manager'); end if;
   select * into p from yomit.people where id = p_person and active for update;
-  if p.id is null or (p.role = 'manager' and p.id <> v.id) then return yomit.err('gone'); end if;
+  if p.id is null then return yomit.err('gone'); end if;
+  if p.role = 'dev' and v.role <> 'dev' then return yomit.err('rank'); end if;
   v_code := yomit.new_code(p.role);
   update yomit.people set code_hash = yomit.mark(v_code) where id = p.id;
   update yomit.devices set status = 'off' where person_id = p.id and token_hash <> yomit.mark(p_token);
@@ -398,12 +449,103 @@ language plpgsql volatile security definer set search_path = '' as $$
 declare v yomit.people := yomit.who(p_token, 'manager');
 begin
   if v.id is null then return yomit.err('manager'); end if;
-  update yomit.people set active = false, code_hash = null where id = p_person and role = 'worker' and active;
+  if exists (select from yomit.people where id = p_person and role in ('manager', 'dev')) then return yomit.err('rank'); end if;
+  update yomit.people set active = false, code_hash = null where id = p_person and role in ('worker', 'leader') and active;
   if not found then return yomit.err('gone'); end if;
+  update yomit.groups set leader_id = null where leader_id = p_person;
+  delete from yomit.members where person_id = p_person;
   update yomit.devices set status = 'off' where person_id = p_person;
   update yomit.picks k set gone_at = now() from yomit.shifts s where s.id = k.shift_id and k.person_id = p_person and k.gone_at is null and s.day + s.starts > yomit.now_here();
   perform yomit.note(v.id, 'person_remove', jsonb_build_object('person', p_person));
   return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function public.yomit_person_name(p_token text, p_person uuid, p_name text) returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare v yomit.people := yomit.who(p_token, 'manager'); p yomit.people; v_name text := yomit.tidy(p_name, 40);
+begin
+  if v.id is null then return yomit.err('manager'); end if;
+  select * into p from yomit.people where id = p_person and active for update;
+  if p.id is null then return yomit.err('gone'); end if;
+  if p.role = 'dev' and v.role <> 'dev' then return yomit.err('rank'); end if;
+  if v_name = '' then return yomit.err('bad'); end if;
+  update yomit.people set name = v_name where id = p.id;
+  perform yomit.note(v.id, 'person_name', jsonb_build_object('person', p.id, 'name', v_name));
+  return jsonb_build_object('ok', true);
+exception when unique_violation then return yomit.err('name');
+end $$;
+
+-- ---------- groups and their leaders ----------
+-- A person is a leader exactly as long as there is a group to lead. Whoever leads can't be in a group, so nobody ever sees
+-- someone of the same rank or higher.
+create or replace function yomit.ranks() returns void language plpgsql volatile set search_path = '' as $$
+begin
+  update yomit.groups g set leader_id = null from yomit.people p where p.id = g.leader_id and (p.role in ('manager', 'dev') or not p.active);
+  update yomit.people p set role = 'leader' where p.role = 'worker' and p.active and exists (select from yomit.groups g where g.leader_id = p.id);
+  update yomit.people p set role = 'worker' where p.role = 'leader' and not exists (select from yomit.groups g where g.leader_id = p.id);
+  delete from yomit.members m using yomit.people p where p.id = m.person_id and (p.role <> 'worker' or not p.active);
+end $$;
+
+create or replace function public.yomit_group_save(p_token text, p_id uuid, p_name text, p_leader uuid, p_members jsonb, p_shifts boolean, p_hours boolean, p_wages boolean) returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare v yomit.people := yomit.who(p_token, 'manager'); v_id uuid := p_id; v_name text := yomit.tidy(p_name, 40); v_members uuid[];
+begin
+  if v.id is null then return yomit.err('manager'); end if;
+  if v_name = '' or jsonb_typeof(p_members) is distinct from 'array' or jsonb_array_length(p_members) > 200 then return yomit.err('bad'); end if;
+  lock table yomit.groups in share row exclusive mode;
+  select coalesce(array_agg(distinct x::uuid), '{}') into v_members from jsonb_array_elements_text(p_members) x;
+  if p_leader is not null and not exists (select from yomit.people where id = p_leader and active and role in ('worker', 'leader')) then return yomit.err('rank'); end if;
+  if p_leader = any (v_members) or exists (select from unnest(v_members) m where not exists (select from yomit.people p where p.id = m and p.active and p.role = 'worker')) then return yomit.err('rank'); end if;
+  if v_id is null then
+    if (select count(*) from yomit.groups) >= 50 then return yomit.err('bad'); end if;
+    insert into yomit.groups (name) values (v_name) returning id into v_id;
+  end if;
+  update yomit.groups set name = v_name, leader_id = p_leader, see_shifts = coalesce(p_shifts, false), see_hours = coalesce(p_hours, false) or coalesce(p_wages, false), see_wages = coalesce(p_wages, false) where id = v_id;
+  if not found then return yomit.err('gone'); end if;
+  delete from yomit.members where group_id = v_id;
+  insert into yomit.members (group_id, person_id) select v_id, m from unnest(v_members) m;
+  perform yomit.ranks();
+  perform yomit.note(v.id, 'group', jsonb_build_object('group', v_id, 'leader', p_leader, 'members', p_members, 'shifts', p_shifts, 'hours', p_hours, 'wages', p_wages));
+  return jsonb_build_object('ok', true, 'id', v_id);
+exception when invalid_text_representation then return yomit.err('bad');
+end $$;
+
+create or replace function public.yomit_group_remove(p_token text, p_id uuid) returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare v yomit.people := yomit.who(p_token, 'manager');
+begin
+  if v.id is null then return yomit.err('manager'); end if;
+  lock table yomit.groups in share row exclusive mode;
+  delete from yomit.groups where id = p_id;
+  perform yomit.ranks();
+  perform yomit.note(v.id, 'group_remove', jsonb_build_object('group', p_id));
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- ---------- only the dev ----------
+-- Another manager. The one before becomes a worker in the same moment, and stays connected on one phone only.
+create or replace function public.yomit_manager_set(p_token text, p_person uuid) returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare v yomit.people := yomit.who(p_token, 'dev'); p yomit.people; v_old uuid; v_code text := yomit.new_code('manager');
+begin
+  if v.id is null then return yomit.err('dev'); end if;
+  lock table yomit.groups in share row exclusive mode;
+  perform 1 from yomit.people where active order by id for update;
+  select * into p from yomit.people where id = p_person and active;
+  if p.id is null then return yomit.err('gone'); end if;
+  if p.role not in ('worker', 'leader') then return yomit.err('rank'); end if;
+  select id into v_old from yomit.people where role = 'manager' and active;
+  if v_old is not null then
+    update yomit.devices set status = 'off' where person_id = v_old and id not in (select id from yomit.devices where person_id = v_old and status = 'ok' order by seen desc, id limit 1);
+    update yomit.devices set single = true where person_id = v_old;
+    update yomit.people set role = 'worker' where id = v_old;
+  end if;
+  update yomit.people set role = 'manager', code_hash = yomit.mark(v_code) where id = p.id;
+  update yomit.devices set status = 'off' where person_id = p.id and status = 'waiting';
+  update yomit.devices set single = false where person_id = p.id;
+  perform yomit.ranks();
+  perform yomit.note(v.id, 'manager', jsonb_build_object('person', p.id, 'before', v_old));
+  return jsonb_build_object('ok', true, 'name', p.name, 'role', 'manager', 'code', v_code);
 end $$;
 
 -- Saying yes moves the code to the new phone, and the old phone is disconnected.
@@ -414,6 +556,7 @@ begin
   if v.id is null then return yomit.err('manager'); end if;
   select * into d from yomit.devices where id = p_device;
   if d.id is null then return yomit.err('gone'); end if;
+  if v.role <> 'dev' and (select role from yomit.people where id = d.person_id) = 'dev' then return yomit.err('rank'); end if;
   perform 1 from yomit.people where id = d.person_id for update;
   if p_yes then
     if not exists (select from yomit.devices where id = p_device and status = 'waiting') then return yomit.err('gone'); end if;
@@ -465,7 +608,19 @@ $$ select (yomit.who(current_setting('yomit.token', true))).id $$;
 create or replace function yomit.my_role() returns text language sql stable security definer set search_path = '' as
 $$ select (yomit.who(current_setting('yomit.token', true))).role $$;
 create or replace function yomit.is_boss() returns boolean language sql stable security definer set search_path = '' as
-$$ select coalesce((yomit.who(current_setting('yomit.token', true))).role = 'manager', false) $$;
+$$ select (yomit.who(current_setting('yomit.token', true), 'manager')).id is not null $$;
+-- The workers that the one who is asking leads, and is allowed to see this about: 'any', 'shifts', 'hours' or 'wages'.
+create or replace function yomit.my_people(p_what text) returns uuid[] language sql stable security definer set search_path = '' as $$
+  select coalesce(array_agg(distinct m.person_id), '{}') from yomit.groups g join yomit.members m on m.group_id = g.id join yomit.people p on p.id = m.person_id and p.active and p.role = 'worker'
+    where g.leader_id = (yomit.who(current_setting('yomit.token', true), 'leader')).id and case p_what when 'any' then true when 'shifts' then g.see_shifts when 'hours' then g.see_hours when 'wages' then g.see_wages else false end
+$$;
+-- Who, other than the manager and the dev, sees things about the one who is asking. Shown to every worker.
+create or replace function yomit.my_viewers() returns jsonb language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object('name', l.name, 'hours', g.see_hours, 'wages', g.see_wages) order by l.name), '[]') from yomit.groups g join yomit.members m on m.group_id = g.id join yomit.people l on l.id = g.leader_id
+    where m.person_id = yomit.me() and g.see_hours
+$$;
+create or replace function yomit.week_shown(p_week date) returns boolean language sql stable security definer set search_path = '' as
+$$ select yomit.me() is not null and exists (select from yomit.weeks where start = p_week and state <> 'draft') $$;
 
 -- No "where person = me" on purpose: what comes back is decided by the policies below, and by nothing else.
 create or replace function public.yomit_pay(p_token text, p_month date) returns jsonb
@@ -476,11 +631,26 @@ begin
   v_role := yomit.my_role();
   if v_role is null then return yomit.err('out'); end if;
   b := (a + interval '1 month')::date;
-  return jsonb_build_object('ok', true, 'role', v_role, 'month', a,
-    'rows', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'shift', x.shift, 'person', x.person_id, 'name', x.name, 'place', x.place, 'day', x.day, 'min', x.minutes, 'rate', x.rate, 'tip', x.tip) order by x.day, x.shift, x.source)
-      from yomit.hours x where x.day >= a and x.day < b and x.gone_at is null), '[]'),
+  return jsonb_build_object('ok', true, 'role', v_role, 'month', a, 'viewers', yomit.my_viewers(),
+    'rows', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'shift', x.shift, 'person', x.person_id, 'mine', coalesce(x.person_id = yomit.me(), false), 'name', x.name, 'place', x.place, 'day', x.day, 'min', x.minutes, 'rate', w.rate, 'tip', w.tip) order by x.day, x.shift, x.source)
+      from yomit.hours x left join yomit.wages w on w.hour_id = x.id where x.day >= a and x.day < b and x.gone_at is null), '[]'),
     'tips', coalesce((select jsonb_agg(jsonb_build_object('shift', t.shift, 'day', t.day, 'place', t.place, 'amount', t.amount) order by t.day, t.shift)
       from yomit.tips t where t.day >= a and t.day < b and t.amount > 0), '[]'));
+end $$;
+
+-- The groups of a leader, and in which shifts the workers of these groups are. Here too the policies decide, not this text.
+create or replace function public.yomit_team(p_token text, p_week date) returns jsonb
+language plpgsql volatile security invoker set search_path = '' as $$
+declare v_role text; v_week date := yomit.week_of(coalesce(p_week, (now() at time zone 'Asia/Jerusalem')::date));
+begin
+  perform set_config('yomit.token', coalesce(p_token, ''), true);
+  v_role := yomit.my_role();
+  if v_role is null then return yomit.err('out'); end if;
+  return jsonb_build_object('ok', true, 'role', v_role, 'week', v_week,
+    'groups', coalesce((select jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name, 'shifts', g.see_shifts, 'hours', g.see_hours, 'wages', g.see_wages,
+        'members', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name) order by p.name) from yomit.members m join yomit.people p on p.id = m.person_id where m.group_id = g.id), '[]')) order by g.name, g.id) from yomit.groups g), '[]'),
+    'shifts', coalesce((select jsonb_agg(jsonb_build_object('person', k.person_id, 'day', s.day, 'starts', to_char(s.starts, 'HH24:MI'), 'ends', to_char(s.ends, 'HH24:MI'), 'title', s.title) order by s.day, s.starts, s.id)
+      from yomit.picks k join yomit.shifts s on s.id = k.shift_id where s.week = v_week and not s.gone and k.gone_at is null and k.person_id in (select m.person_id from yomit.members m)), '[]'));
 end $$;
 
 -- What a shift looked like. If it changed, the way its tip was shared out is no longer right and has to be done again.
@@ -503,15 +673,17 @@ begin
     select x ->> 'shift' as s from jsonb_array_elements(p_rows) x union all select x ->> 'shift' from jsonb_array_elements(p_tips) x
     union all select split_part(x, '/', 1) from jsonb_array_elements_text(p_remove) x) q;
   v_was := yomit.shape(v_shifts);
-  insert into yomit.hours as o (source, shift, person_id, name, place, day, minutes, rate)
-    select x ->> 'source', x ->> 'shift', (x ->> 'person')::uuid, yomit.tidy(x ->> 'name', 60), yomit.tidy(x ->> 'place', 60), (x ->> 'day')::date, (x ->> 'min')::int, (x ->> 'rate')::int from jsonb_array_elements(p_rows) x
-    on conflict (source) do update set shift = excluded.shift, person_id = excluded.person_id, name = excluded.name, place = excluded.place, day = excluded.day, minutes = excluded.minutes, rate = excluded.rate, gone_at = null, at = now();
+  insert into yomit.hours as o (source, shift, person_id, name, place, day, minutes)
+    select x ->> 'source', x ->> 'shift', (x ->> 'person')::uuid, yomit.tidy(x ->> 'name', 60), yomit.tidy(x ->> 'place', 60), (x ->> 'day')::date, (x ->> 'min')::int from jsonb_array_elements(p_rows) x
+    on conflict (source) do update set shift = excluded.shift, person_id = excluded.person_id, name = excluded.name, place = excluded.place, day = excluded.day, minutes = excluded.minutes, gone_at = null, at = now();
+  insert into yomit.wages (hour_id, rate) select o.id, (x ->> 'rate')::int from jsonb_array_elements(p_rows) x join yomit.hours o on o.source = x ->> 'source'
+    on conflict (hour_id) do update set rate = excluded.rate;
   insert into yomit.tips (shift, day, place, amount)
     select x ->> 'shift', (x ->> 'day')::date, yomit.tidy(x ->> 'place', 60), (x ->> 'amount')::int from jsonb_array_elements(p_tips) x
     on conflict (shift) do update set day = excluded.day, place = excluded.place, amount = excluded.amount;
   update yomit.hours set gone_at = now() where source in (select jsonb_array_elements_text(p_remove)) and gone_at is null;
   v_now := yomit.shape(v_shifts);
-  update yomit.hours set tip = null where tip is not null and shift in (select k.key from jsonb_each(v_now) k where k.value is distinct from v_was -> k.key);
+  update yomit.wages w set tip = null from yomit.hours o where o.id = w.hour_id and w.tip is not null and o.shift in (select k.key from jsonb_each(v_now) k where k.value is distinct from v_was -> k.key);
   select count(*) into n from yomit.hours where gone_at is null;
   return jsonb_build_object('ok', true, 'n', n);
 exception when foreign_key_violation then return yomit.err('gone');
@@ -531,7 +703,7 @@ begin
   if exists (select from jsonb_each_text(p_parts) k where not exists (select from yomit.hours x where x.id::text = k.key and x.shift = p_shift and x.gone_at is null)) then return yomit.err('gone'); end if;
   select coalesce(sum(k.value::bigint), 0) into v_sum from jsonb_each_text(p_parts) k;
   if v_sum > v_all then return yomit.err('toomuch'); end if;
-  update yomit.hours set tip = coalesce((p_parts ->> id::text)::int, 0) where shift = p_shift and gone_at is null;
+  update yomit.wages w set tip = coalesce((p_parts ->> w.hour_id::text)::int, 0) from yomit.hours x where x.id = w.hour_id and x.shift = p_shift and x.gone_at is null;
   return jsonb_build_object('ok', true);
 end $$;
 
@@ -558,22 +730,49 @@ begin
   end loop;
 end $$;
 
--- ---------- who may see and change hours, wages and tips (Row Level Security) ----------
-grant usage on schema yomit to anon; -- the name only. Every table stays closed, except these two, and they have the policies.
-grant execute on function yomit.me(), yomit.my_role(), yomit.is_boss(), yomit.err(text), yomit.tidy(text, int), yomit.shape(text[]) to anon;
-grant select, insert, update on yomit.hours, yomit.tips to anon; -- there is no delete for anyone
+-- ---------- who may see and change what (Row Level Security) ----------
+-- "me" is the person of the phone that is asking. "is_boss" is the manager or the dev. "my_people" is the group of a leader.
+grant usage on schema yomit to anon; -- the name only. Every table stays closed, except what is written here, and all of it has policies.
+grant execute on function yomit.me(), yomit.my_role(), yomit.is_boss(), yomit.my_people(text), yomit.my_viewers(), yomit.week_shown(date), yomit.week_of(date), yomit.err(text), yomit.tidy(text, int), yomit.shape(text[]) to anon;
+grant select, insert, update on yomit.hours, yomit.wages, yomit.tips to anon; -- there is no delete for anyone
+grant select (id, name, role, active) on yomit.people to anon; -- never the mark of a code
+grant select (id, name, leader_id, see_shifts, see_hours, see_wages) on yomit.groups to anon;
+grant select on yomit.members to anon;
+grant select (shift_id, person_id, gone_at) on yomit.picks to anon;
+grant select on yomit.shifts to anon;
+
 drop policy if exists hours_see on yomit.hours;
-create policy hours_see on yomit.hours for select to anon using ((person_id = (select yomit.me()) and gone_at is null) or (select yomit.is_boss()));
+create policy hours_see on yomit.hours for select to anon using ((select yomit.is_boss()) or (gone_at is null and (person_id = (select yomit.me()) or person_id = any ((select yomit.my_people('hours'))::uuid[]))));
 drop policy if exists hours_add on yomit.hours;
 create policy hours_add on yomit.hours for insert to anon with check ((select yomit.is_boss()));
 drop policy if exists hours_change on yomit.hours;
 create policy hours_change on yomit.hours for update to anon using ((select yomit.is_boss())) with check ((select yomit.is_boss()));
+
+drop policy if exists wages_see on yomit.wages;
+create policy wages_see on yomit.wages for select to anon using ((select yomit.is_boss()) or exists (select from yomit.hours h where h.id = hour_id and h.gone_at is null
+  and (h.person_id = (select yomit.me()) or h.person_id = any ((select yomit.my_people('wages'))::uuid[]))));
+drop policy if exists wages_add on yomit.wages;
+create policy wages_add on yomit.wages for insert to anon with check ((select yomit.is_boss()));
+drop policy if exists wages_change on yomit.wages;
+create policy wages_change on yomit.wages for update to anon using ((select yomit.is_boss())) with check ((select yomit.is_boss()));
+
 drop policy if exists tips_see on yomit.tips;
 create policy tips_see on yomit.tips for select to anon using ((select yomit.is_boss()));
 drop policy if exists tips_add on yomit.tips;
 create policy tips_add on yomit.tips for insert to anon with check ((select yomit.is_boss()));
 drop policy if exists tips_change on yomit.tips;
 create policy tips_change on yomit.tips for update to anon using ((select yomit.is_boss())) with check ((select yomit.is_boss()));
+
+drop policy if exists people_see on yomit.people;
+create policy people_see on yomit.people for select to anon using ((select yomit.is_boss()) or id = (select yomit.me()) or id = any ((select yomit.my_people('any'))::uuid[]));
+drop policy if exists groups_see on yomit.groups;
+create policy groups_see on yomit.groups for select to anon using ((select yomit.is_boss()) or leader_id = (select yomit.me()));
+drop policy if exists members_see on yomit.members;
+create policy members_see on yomit.members for select to anon using ((select yomit.is_boss()) or group_id in (select g.id from yomit.groups g));
+drop policy if exists picks_see on yomit.picks;
+create policy picks_see on yomit.picks for select to anon using ((select yomit.is_boss()) or person_id = (select yomit.me()) or person_id = any ((select yomit.my_people('shifts'))::uuid[]));
+drop policy if exists shifts_see on yomit.shifts;
+create policy shifts_see on yomit.shifts for select to anon using ((select yomit.is_boss()) or (not gone and yomit.week_shown(week)));
 
 -- ---------- the timer of the backup ----------
 do $$
@@ -583,26 +782,33 @@ begin
 exception when others then raise notice 'no timer: %', sqlerrm;
 end $$;
 
--- ---------- the code of the manager ----------
--- קוד המנהל אבד? מריצים רק את השורה הזאת:   select yomit.new_manager_code();
-create or replace function yomit.new_manager_code() returns text language plpgsql volatile set search_path = '' as $$
-declare v_code text := yomit.new_code('manager'); v_id uuid;
+-- ---------- the codes of the dev and of the manager ----------
+-- קוד המתכנת אבד? מריצים רק את השורה הזאת:   select yomit.new_dev_code();
+-- קוד המנהל אבד? המתכנת מחליף אותו באפליקציה, או מריצים:   select yomit.new_manager_code();
+create or replace function yomit.top_code(p_role text, p_name text) returns text language plpgsql volatile set search_path = '' as $$
+declare v_code text := yomit.new_code(p_role); v_id uuid;
 begin
-  select id into v_id from yomit.people where role = 'manager' and active order by created limit 1;
-  if v_id is null then insert into yomit.people (name, role) values ('מנהל', 'manager') returning id into v_id; end if;
+  select id into v_id from yomit.people where role = p_role and active;
+  if v_id is null then
+    insert into yomit.people (name, role) values (case when exists (select from yomit.people where active and yomit.plain(name) = yomit.plain(p_name)) then p_name || ' ' || yomit.random_text(4, '0123456789') else p_name end, p_role) returning id into v_id;
+  end if;
   update yomit.people set code_hash = yomit.mark(v_code) where id = v_id;
   update yomit.devices set status = 'off' where person_id = v_id;
   return substr(v_code, 1, 4) || '-' || substr(v_code, 5, 4) || '-' || substr(v_code, 9, 4);
 end $$;
-create or replace function yomit.finish() returns table ("קוד מנהל" text, "גיבוי אוטומטי" text) language plpgsql volatile set search_path = '' as $$
-declare v_timer boolean := false;
+create or replace function yomit.new_dev_code() returns text language sql volatile set search_path = '' as $$ select yomit.top_code('dev', 'מתכנת') $$;
+create or replace function yomit.new_manager_code() returns text language sql volatile set search_path = '' as $$ select yomit.top_code('manager', 'מנהל') $$;
+drop function if exists yomit.finish();
+create function yomit.finish() returns table ("קוד מתכנת" text, "קוד מנהל" text, "גיבוי אוטומטי" text) language plpgsql volatile set search_path = '' as $$
+declare v_timer boolean := false; v_dev text := 'כבר הותקן קודם, הקוד לא השתנה'; v_manager text := v_dev;
 begin
   if to_regclass('cron.job') is not null then execute 'select exists (select from cron.job where jobname = ''yomit-backup'')' into v_timer; end if;
+  if not exists (select from yomit.people where role = 'dev' and active) then v_dev := yomit.new_dev_code(); end if;
+  if not exists (select from yomit.people where role = 'manager' and active) then v_manager := yomit.new_manager_code(); end if;
   perform yomit.backup();
-  return query select case when exists (select from yomit.people where role = 'manager' and active) then 'כבר הותקן קודם, הקוד לא השתנה' else yomit.new_manager_code() end,
-    case when v_timer then 'פועל' else 'פועל רק כשפותחים את האפליקציה' end;
+  return query select v_dev, v_manager, case when v_timer then 'פועל' else 'פועל רק כשפותחים את האפליקציה' end;
 end $$;
-revoke all on function yomit.new_manager_code(), yomit.finish() from public, anon, authenticated;
+revoke all on function yomit.top_code(text, text), yomit.new_dev_code(), yomit.new_manager_code(), yomit.finish() from public, anon, authenticated;
 notify pgrst, 'reload schema';
 
 select * from yomit.finish();

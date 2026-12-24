@@ -6,7 +6,7 @@
    read() and write() use FAKE, the hours are never opened, and fetch is switched off. */
 const DEMO = location.hash === '#demo';
 const FAKE = new Map();
-const B = { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], places: [], reports: [], back: null, mine: {}, stopped: false, on: true, sneak: false, tools: false, news: [], n: 0, last: {}, gone: false, timer: 0 };
+const B = { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], places: [], reports: [], knocks: [], back: null, mine: {}, stopped: false, on: true, sneak: false, tools: false, news: [], n: 0, last: {}, gone: false, timer: 0 };
 let realFetch = window.fetch.bind(window);
 if (DEMO) window.fetch = () => Promise.reject(new TypeError('demo'));
 
@@ -43,13 +43,15 @@ function demoDrop(shift, person) {
   B.picks = B.picks.filter((k) => k.shift !== shift || k.person !== person);
   return { ok: true };
 }
+function demoKnock(person, device) { B.knocks.unshift({ person, device, n: 1, at: demoNow(), fresh: true }); demoHot(); }
+const demoHot = () => { T.knocks = new Set(B.knocks.filter((k) => k.fresh && personOf(k.person)?.active).map((k) => k.person)).size; };
 const DEMO_ALL = {
   login({ p_name, p_code, p_token, p_label }) {
     const code = p_code.toLowerCase().replace(/[^0-9a-z]/g, ''), p = B.people.find((x) => x.active && x.code === code);
     if (!p || (!isTop(p.role) && !samePerson(p.name, p_name))) return { error: 'wrong' };
     if (B.stopped && p.role !== 'dev') return { error: 'stopped' };
     if (B.devices.some((d) => d.token === p_token)) return { error: 'again' };
-    if (B.devices.some((d) => d.person === p.id && d.status === 'ok')) return { error: 'busy' };
+    if (B.devices.some((d) => d.person === p.id && d.status === 'ok')) { demoKnock(p.id, p_label); return { error: 'busy' }; }
     B.devices.push({ id: demoId(), person: p.id, token: p_token, label: p_label, status: 'ok' });
     B.mine[p.id] = p_token;
     return { status: 'ok', name: p.name, role: p.role };
@@ -202,6 +204,8 @@ const demoStrong = (c) => !!c && c.length >= 10 && /[a-z]/.test(c) && /\d/.test(
 const DEMO_DEV = {
   /* The bots are not real phones, so two of them are shown as if they are open now. */
   online({ p_token }) { const me = B.devices.find((d) => d.token === p_token).person; return { ok: true, list: B.people.filter((p) => p.active && (p.id === me || !isTop(p.role))).slice(0, 3).map((p) => ({ name: p.name, role: p.role, label: B.devices.findLast((d) => d.person === p.id && d.status === 'ok')?.label || 'אנדרואיד', mine: p.id === me })) }; },
+  watch() { return { ok: true, people: B.people.filter((p) => p.active).map((p) => { const y = B.devices.findLast((x) => x.person === p.id && x.status === 'ok') || B.devices.findLast((x) => x.person === p.id); return { id: p.id, app: y ? y.app || VERSION - (B.people.indexOf(p) % 4 === 3 ? 1 : 0) : null, on: y?.status === 'ok', seen: y ? demoNow() : null, until: 1, knocks: B.knocks.filter((k) => k.person === p.id).map(({ person, ...k }) => k) }; }) }; },
+  watch_seen({ p_person }) { for (const k of B.knocks) if (k.person === p_person) k.fresh = false; demoHot(); return { ok: true }; },
   power({ p_stop, p_back = null }) { B.stopped = p_stop; B.back = p_stop ? p_back : null; return { ok: true, stopped: p_stop, back: B.back }; },
   report_state({ p_id, p_state }) { const x = B.reports.find((r) => r.id === p_id); if (!x) return { error: 'gone' }; x.state = p_state; return { ok: true }; },
   manager_set({ p_person, p_code }) {
@@ -294,6 +298,7 @@ async function demoSteal() {
     row(`להסיר את ${other.name} ממשמרת`, (await call('assign', { p_token: t, p_shift: B.shifts[0].id, p_person: other.id, p_on: false })).error);
     if (me.role === 'leader') row('להוסיף לעצמי עובדים והרשאות', (await call('group_save', { p_token: t, p_id: B.groups.find((g) => g.leader === me.id).id, p_name: 'x', p_leader: me.id, p_members: [other.id], p_shifts: true, p_hours: true, p_wages: true })).error);
     row('לראות את כל המשתמשים והקודים', (await call('users', { p_token: t })).error);
+    row('לראות אזהרות על ניסיונות כניסה', (await call('watch', { p_token: t })).error);
     row('לנתק מכשיר של מישהו אחר', (await call('release', { p_token: t, p_person: other.id })).error);
     row('לעצור את האפליקציה', (await call('power', { p_token: t, p_stop: false })).error);
     row('להפוך למנהל', (await call('manager_set', { p_token: t, p_person: me.id })).error);
@@ -322,7 +327,7 @@ function demoLook(person, token) {
 }
 /* Someone tries a code that is already connected on another phone. */
 async function demoNewPhone(person) {
-  const r = await call('login', { p_name: person.name, p_code: person.code, p_token: demoToken(), p_label: 'טלפון שני' });
+  const r = await call('login', { p_name: person.name, p_code: person.code, p_token: demoToken(), p_label: 'סמסונג' });
   news(`מישהו ניסה להיכנס עם הקוד של ${person.name} ממכשיר שני. ${r.error ? 'הוא לא נכנס.' : 'הוא נכנס, כי המכשיר הקודם שוחרר.'}`); toast(r.error ? why(r.error) : 'הקוד היה פנוי, והמכשיר השני נכנס');
 }
 const RANK_CAN = { dev: 'רואה הכול, ורק הוא ממנה מנהל', manager: 'רואה ומשנה הכול', leader: 'רואה רק את הקבוצה שלו', worker: 'רואה רק את עצמו' };
@@ -364,7 +369,7 @@ async function demoAllowed() {
 /* One press, and nothing is left: the people, the shifts, the wages, and the pretend server itself. */
 function demoWipe() {
   clearInterval(B.timer); FAKE.clear(); state = blank(); newsBox.el = null;
-  Object.assign(B, { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], places: [], reports: [], back: null, mine: {}, stopped: false, news: [], last: {}, asking: null, gone: true });
+  Object.assign(B, { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], places: [], reports: [], knocks: [], back: null, mine: {}, stopped: false, news: [], last: {}, asking: null, gone: true });
   T.turn++; T.data = null; T.week = null; T.note = ''; T.offline = '';
   layers.splice(1); draw(); window.scrollTo(0, 0); sync();
 }
@@ -409,6 +414,7 @@ function demoWorld() {
     shifts: [4, 3, 2].map((n, i) => ({ id: `new${n}`, date: addDays(now, -n), placeId: 'p0', tip: 200 + n * 50, rows: [{ id: `new${n}a`, workerId: `w${i}`, min: 330, rate: rate.get([early[1], late[1], shira][i].id) / 100 }, { id: `new${n}b`, workerId: 'w9', min: 300, rate: 45 }] })) });
   const group = (name, [leader, ...members], wages) => ({ id: demoId(), name, leader: leader.id, members: members.map((p) => p.id), shifts: true, hours: true, wages });
   B.groups = [group('צוות בוקר', early, false), group('צוות ערב', late, true)]; demoRanks();
+  B.knocks = [{ person: early[1].id, device: 'אייפון', n: 2, at: demoNow(), fresh: true }, { person: early[1].id, device: 'מחשב', n: 1, at: `T21:40`, fresh: false }]; demoHot();
   B.news = ['הבוטים מתחילים לבחור...']; T.week = now; T.anyway = true;
   write(KEY_TEAM, B.mine[dev.id]); B.asking = dev.id;
 }

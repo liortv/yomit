@@ -193,6 +193,7 @@ function openCheck() {
       show((await call('manager_set', { p_token: b, p_person: id(NAMES[1]) })).error === 'dev' && (await call('manager_set', { p_token: l, p_person: id(NAMES[2]) })).error === 'dev', 'עובד וראש צוות מנסים להפוך למנהל');
       const denied = async (fn, args, word) => (await Promise.all([b, l].map((t) => call(fn, { p_token: t, ...args })))).every((x) => x.error === word), dev = all.find((p) => p.role === 'dev'), head = all.find((p) => p.role === 'manager');
       show(await denied('users', {}, 'manager'), 'עובד וראש צוות מנסים לראות את כל המשתמשים והקודים');
+      show(await denied('watch', {}, 'dev') && (T.data?.me?.role !== 'manager' || (await call('watch', { p_token: boss })).error === 'dev'), 'מי שאינו מתכנת מנסה לראות אזהרות על ניסיונות כניסה');
       show(await denied('release', { p_person: id(NAMES[0]) }, 'manager'), 'עובד וראש צוות מנסים לנתק מכשיר של מישהו אחר');
       show(await denied('power', { p_stop: false }, 'dev'), 'עובד וראש צוות מנסים להפעיל ולעצור את האפליקציה');
       show((await call('login', { p_name: A.name, p_code: A.code, p_token: new64(), p_label: 'בדיקה' })).error === 'busy', 'מכשיר שני מנסה להיכנס עם אותו קוד');

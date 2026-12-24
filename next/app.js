@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 17;
+const VERSION = 18;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -333,7 +333,7 @@ function homeScreen() {
   const tile = (name, sub, pic, open, cls = '') => h('button', { class: `tile glass ${cls}`, onclick: open }, icon(pic), h('span', {}, h('strong', {}, name), h('small', {}, sub)));
   return [
     h('section', { class: 'hello' }, h('h2', {}, hour < 5 ? 'לילה טוב' : hour < 12 ? 'בוקר טוב' : hour < 18 ? 'צהריים טובים' : 'ערב טוב'), h('p', {}, dayName(now))),
-    installBanner(), newsCard(),
+    installBanner(), knockCard(), newsCard(),
     h('button', { class: 'sum-card glass', onclick: () => (day.length === 1 ? openShift(day[0]) : show('days')()) },
       h('span', { class: 'sum-name' }, 'היום'),
       day.length ? h('span', { class: 'split' }, stat('עבדו', String(people(day))), stat('שעות', clock(t.min)), stat('הרווחנו', money(t.all))) : h('span', { class: 'none' }, 'עוד לא נרשמה משמרת היום')),

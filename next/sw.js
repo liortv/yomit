@@ -1,7 +1,7 @@
 /* Makes the app open without internet. Raise both numbers with every new version.
    The folder next/ holds a version that only the dev has. It keeps its own copy, so neither one touches the files of the other.
    The folder old/ holds older versions for a day with a problem. They always come from the internet. */
-const NEXT = self.registration.scope.endsWith('/next/'), CACHE = NEXT ? 'yomitnext-17' : 'yomit-17';
+const NEXT = self.registration.scope.endsWith('/next/'), CACHE = NEXT ? 'yomitnext-18' : 'yomit-18';
 const FILES = ['./', 'style.css', 'app.js', 'team.js', 'demo.js', 'pay.js', ...(NEXT ? [] : ['manifest.webmanifest']), 'start.json', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-android-192.png', 'icon-android-512.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));

@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 15;
+const VERSION = 18;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -294,7 +294,7 @@ function ask(title, text, yes, danger) {
 }
 
 /* ---------- screens ---------- */
-const TITLES = { sidur: 'סידור עבודה', home: 'יומית', days: 'כל המשמרות', sum: 'סיכום חודשי', places: 'מקומות עבודה', more: 'הגדרות' };
+const TITLES = { sidur: 'סידור עבודה', home: 'יומית', days: 'כל המשמרות', sum: 'סיכום חודשי', more: 'הגדרות' };
 let tab = 'home', month = today().slice(0, 7), installEvent = null;
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -303,7 +303,7 @@ const inMonth = () => state.shifts.filter((s) => s.date.startsWith(month));
 function draw(still) {
   const main = $('main');
   main.className = still ? 'still' : '';
-  main.replaceChildren(...{ home: homeScreen, days: daysScreen, sum: sumScreen, places: placesScreen, more: teamShell ? teamMoreScreen : moreScreen, sidur: sidurScreen }[tab]().filter(Boolean));
+  main.replaceChildren(...{ home: homeScreen, days: daysScreen, sum: sumScreen, more: teamShell ? teamMoreScreen : moreScreen, sidur: sidurScreen }[tab]().filter(Boolean));
   drawHead();
 }
 /* The main screen has nothing to go back to, so there the picture is shown instead of the arrow. */
@@ -333,7 +333,7 @@ function homeScreen() {
   const tile = (name, sub, pic, open, cls = '') => h('button', { class: `tile glass ${cls}`, onclick: open }, icon(pic), h('span', {}, h('strong', {}, name), h('small', {}, sub)));
   return [
     h('section', { class: 'hello' }, h('h2', {}, hour < 5 ? 'לילה טוב' : hour < 12 ? 'בוקר טוב' : hour < 18 ? 'צהריים טובים' : 'ערב טוב'), h('p', {}, dayName(now))),
-    installBanner(),
+    installBanner(), knockCard(), newsCard(),
     h('button', { class: 'sum-card glass', onclick: () => (day.length === 1 ? openShift(day[0]) : show('days')()) },
       h('span', { class: 'sum-name' }, 'היום'),
       day.length ? h('span', { class: 'split' }, stat('עבדו', String(people(day))), stat('שעות', clock(t.min)), stat('הרווחנו', money(t.all))) : h('span', { class: 'none' }, 'עוד לא נרשמה משמרת היום')),
@@ -341,14 +341,13 @@ function homeScreen() {
       h('span', { class: 'sum-name' }, `${MONTHS[+now.slice(5, 7) - 1]} עד עכשיו`), h('strong', {}, money(m.all)),
       h('span', { class: 'split' }, stat('שעות', clock(m.min)), stat('עבודה', money(m.wages)), stat('טיפים', money(m.tips)))),
     teamOn() && bossPhone() && toSend().any ? h('button', { class: 'card glass alert', onclick: async () => { openTeam(); await loadTeam(); if (isBoss()) openSend(); } }, icon('share'), h('span', {}, h('b', {}, 'יש שעות שעוד לא בשרת'), h('small', {}, 'הן יעברו רק אם תאשר')), icon('left')) : null,
-    state.shifts.length || read(KEY_MODE) === 'team' ? null : h('section', { class: 'card glass alert' }, h('h2', {}, 'חסרות המשמרות מדצמבר?'), h('p', {}, 'אפשר להחזיר אותן עם הקוד שבסוף הקישור.'), h('button', { class: 'btn primary', onclick: openCode }, 'להחזיר את המשמרות')),
+    state.shifts.length || read(KEY_MODE) === 'team' ? null : h('section', { class: 'card glass alert' }, h('h2', {}, 'חסרות המשמרות מדצמבר?'), h('p', {}, 'אפשר להחזיר אותן עם הקוד שבסוף הקישור.'), h('button', { class: 'btn', onclick: openCode }, 'להחזיר את המשמרות')),
     h('div', { class: 'tiles' },
       tile('משמרת חדשה', 'לרשום מי עבד, כמה שעות וכמה טיפ', 'plus', () => { month = now.slice(0, 7); openShift(null); }, 'wide main'),
+      tile('משמרות ושעות', 'משמרות שנרשמו, סיכום חודשי והעברה לשרת', 'days', openHours, 'wide'),
       teamOn() ? tile('סידור עבודה', 'מי עובד מתי, ושעות ושכר של כולם', 'team', openTeam, 'wide') : null,
-      tile('משמרות שנרשמו', 'לראות ולתקן ימים קודמים', 'days', show('days')),
-      tile('סיכום חודשי', 'כמה כל עובד הרוויח בחודש', 'sum', show('sum')),
-      tile('הגדרות', 'גיבוי, סיסמה, מקומות עבודה והתנתקות', 'more', show('more'), 'wide')),
-    checksBanner(), backupBanner()];
+      tile('הגדרות', 'גיבוי, סיסמה, התקנה והתנתקות', 'more', show('more'), 'wide')),
+    checksBanner(), backupBanner(), reportTile()];
 }
 const bossPhone = () => { try { const d = JSON.parse(read(KEY_TEAMLAST)).data; T.data ||= d; return d.me.role === 'manager'; } catch { return false; } };
 /* Chrome tells us when the app can be installed. The iPhone never does, so there we explain how. */
@@ -356,7 +355,7 @@ function installBanner() {
   if (NEXT) return null; /* the icon belongs to the regular version */
   if (standalone() || (read(KEY_INSTALLED) && !installEvent) || Date.now() - (Number(read(KEY_LATER)) || 0) < 7 * 864e5 || !(installEvent || apple)) return null;
   return h('section', { class: 'card glass alert install' }, h('div', { class: 'top' }, icon('phone'), h('span', {}, h('b', {}, 'להתקין את יומית בטלפון?'), h('small', {}, 'יהיה לה אייקון במסך הבית, כמו כל אפליקציה'))),
-    h('div', { class: 'pair' }, h('button', { class: 'btn primary', onclick: install }, 'התקנה'), h('button', { class: 'btn', onclick: () => { write(KEY_LATER, String(Date.now())); draw(true); } }, 'לא עכשיו')));
+    h('div', { class: 'pair' }, h('button', { class: 'btn', onclick: install }, 'התקנה'), h('button', { class: 'btn', onclick: () => { write(KEY_LATER, String(Date.now())); draw(true); } }, 'לא עכשיו')));
 }
 /* Returns true if the person agreed to install. */
 async function install() {
@@ -482,11 +481,41 @@ function sumScreen() {
 /* A button in a menu: its name, and under it a small line that says what it does. */
 const menuRow = (title, sub, open, cls = '', off = false) => h('button', { class: `item ${cls}`, disabled: off, onclick: () => open() }, h('span', {}, title, h('small', {}, sub)), icon('left'));
 const item = (title, sub, open, tag) => h('button', { class: 'item', onclick: open }, h('span', {}, title, ' ', tag ? h('i', { class: 'tag' }, 'לבדוק') : null, h('small', {}, sub)), icon('edit'));
-function placesScreen() {
-  const list = state.places.filter((p) => !p.gone);
-  return [h('button', { class: 'btn primary big', onclick: () => openPlace(null) }, '+ מקום חדש'),
-    h('p', { class: 'hint' }, list.length ? 'לחץ על מקום כדי לשנות או למחוק.' : 'עוד אין מקומות.'),
-    list.length ? h('section', { class: 'card glass' }, list.map((p) => item(p.name, p.note, () => openPlace(p), p.checks.length))) : null];
+/* A menu is a window with everything that belongs together. What is opened from it comes back to it. */
+const wideTile = (name, sub, pic, open, cls = '') => h('button', { class: `tile glass wide ${cls}`, onclick: () => open() }, icon(pic), h('span', {}, h('strong', {}, name), h('small', {}, sub)));
+const why1 = (text) => h('small', {}, text); /* the small line inside a button */
+function openHours() {
+  const box = h('div', { class: 'tiles menu-tiles' }), to = (screen) => () => { win.close(); month = today().slice(0, 7); go(screen, openHours); };
+  const fill = () => box.replaceChildren(...[wideTile('משמרות שנרשמו', 'לראות ולתקן ימים קודמים', 'days', to('days')), wideTile('סיכום חודשי', 'כמה כל עובד הרוויח בחודש', 'sum', to('sum')),
+    teamOn() && isTop(lastRole()) ? wideTile('העברת שעות לשרת', sendHint(), 'share', async () => { await loadTeam(); if (isBoss() && !T.offline) openSend(); else toast(why(T.offline ? 'net' : 'manager')); }) : null].filter(Boolean));
+  const win = sheet('משמרות ושעות', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  win.layer.shown = fill; fill();
+}
+/* Where the hours are written, the list of the phone is shown, and it is the same as the one on the server. Without the hours, straight from the server. */
+function openPlaces() {
+  const box = h('div', {}); let error = '';
+  const fill = () => {
+    const list = (onPhone() ? state.places : T.places || []).filter((p) => !p.gone);
+    box.replaceChildren(error ? h('p', { class: 'error' }, error) : '', h('p', {}, list.length ? 'לחץ על מקום כדי לשנות או למחוק.' : 'עוד אין מקומות.'), list.length ? h('section', { class: 'card glass' }, list.map((p) => item(p.name, p.note, () => (onPhone() ? openPlace(p) : farPlace(p, load)), p.checks?.length))) : '');
+  };
+  const load = async () => { fill(); const r = await syncPlaces(); error = r?.error && r.error !== 'manager' ? (onPhone() && r.error === 'net' ? 'אין אינטרנט. מה שתשנה יישמר בטלפון, ויעבור לשרת אחר כך.' : why(r.error)) : ''; if (win.el.isConnected) fill(); };
+  const win = sheet('מקומות העבודה', h('div', {}, h('button', { class: 'btn primary', onclick: () => (onPhone() ? openPlace(null) : farPlace(null, load)) }, '+ מקום חדש', why1('שם, וגם כתובת אם רוצים')), box, h('p', {}, 'הרשימה משותפת למתכנת ולמנהל.'), h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  win.layer.shown = load; load();
+}
+/* A place on the server only, for whoever came just for the schedule. */
+function farPlace(p, done) {
+  const name = h('input', { type: 'text', id: 'f-name', maxlength: '60', autocomplete: 'off' }), note = h('input', { type: 'text', id: 'f-note', maxlength: '120', autocomplete: 'off' }), error = h('p', { class: 'error', role: 'alert' });
+  name.value = p?.name || ''; note.value = p?.note || '';
+  const send = async (b, gone) => {
+    if (!readable(tidy(name.value))) { error.textContent = 'צריך לכתוב שם.'; return; }
+    b.disabled = true; const r = await call('place_save', { p_token: teamToken(), p_id: p?.id || null, p_name: gone ? p.name : tidy(name.value), p_note: gone ? p.note : tidy(note.value, 120), p_gone: gone }); b.disabled = false;
+    if (r.error) { error.textContent = why(r.error); return; }
+    win.close(); toast(gone ? 'נמחק' : 'נשמר'); done();
+  };
+  const win = sheet(p ? 'עריכת מקום' : 'מקום חדש', h('div', {}, h('label', { for: 'f-name' }, 'שם המקום'), name, h('label', { for: 'f-note' }, 'כתובת או הערה (לא חובה)'), note, error,
+    h('button', { class: 'btn primary', onclick: (e) => send(e.currentTarget, false) }, 'שמירה'),
+    p ? h('button', { class: 'btn danger', onclick: async (e) => { const b = e.currentTarget; if (await ask(`למחוק את ${p.name}?`, 'המשמרות שכבר נרשמו שם יישארו. המקום רק לא יופיע במשמרות חדשות.', 'כן, למחוק', true)) send(b, true); } }, 'מחיקה') : null,
+    h('button', { class: 'btn plain', onclick: () => win.close() }, 'ביטול')));
 }
 function moreScreen() {
   const last = Number(read('yomit.backup.real')) || 0;
@@ -501,7 +530,6 @@ function moreScreen() {
       menuRow('עותקים אוטומטיים', 'הטלפון שומר לבד עותק מכל יום, 14 ימים אחורה', openCopies),
       h('div', { class: 'btn file' }, 'שחזור מקובץ', restore), h('p', {}, 'מחזיר את המשמרות מקובץ גיבוי ששמרת.'),
       read(KEY_OLD) ? menuRow('ביטול השחזור', 'חזרה למה שהיה לפני השחזור האחרון', undoRestore) : null),
-    h('section', { class: 'card glass' }, h('h2', {}, 'מקומות עבודה'), menuRow('עריכת המקומות', 'להוסיף מקום, או לשנות שם וכתובת', () => go('places'))),
     h('section', { class: 'card glass' }, h('h2', {}, 'סיסמה'),
       h('button', { class: 'item', role: 'switch', 'aria-checked': String(always), onclick: () => { write(KEY_ALWAYS, always ? null : '1'); draw(true); } },
         h('span', {}, 'לבקש סיסמה בכל כניסה', h('small', {}, always ? 'פועל' : 'כבוי. הטלפון זוכר את הסיסמה')), h('i', { class: 'switch' })),
@@ -622,7 +650,7 @@ function openShift(shift, unsaved, start = {}) {
   drawPlaces(); drawAdders(); drawChecks(); rows.append(...draft.rows.map(rowBox)); count();
   box.append(checks, h('label', { for: 'f-date' }, 'תאריך'), date, h('div', { class: 'label' }, 'מקום'), places,
     h('div', { class: 'label' }, 'מי עבד וכמה שעות'), rows, h('div', { class: 'label' }, 'הוספת עובד למשמרת'), adders,
-    teamOn() ? h('p', { class: 'hint' }, `חסר מישהו? עובד חדש מוסיפים במקום אחד: סידור עבודה, למטה, ${myRole() === 'dev' ? 'כניסת המתכנת' : 'ניהול'}.`) : null,
+    teamOn() ? h('p', { class: 'hint' }, `חסר מישהו? עובד חדש מוסיפים במקום אחד: סידור עבודה, למטה, עובדים.`) : null,
     h('label', { for: 'f-tip' }, 'טיפ של היום (₪)'), tip,
     isNew ? null : h('button', { class: 'btn danger', onclick: remove }, 'מחיקת המשמרת'),
     h('div', { class: 'foot' }, h('div', { class: 'top' }, split, total), error,
@@ -641,7 +669,7 @@ function resumeDraft() {
 }
 
 /* ---------- workers and places ---------- */
-/* Only for a worker that is on this phone and not on the server. Everyone else is in "כל המשתמשים", and a new one is added in openAdd (team.js). */
+/* Only for a worker that is on this phone and not on the server. Everyone else is in "כל העובדים", and a new one is added in openAdd (team.js). */
 function openWorker(w) {
   const name = h('input', { type: 'text', id: 'f-name', maxlength: '60', autocomplete: 'off' }), rate = h('input', { type: 'text', inputmode: 'decimal', id: 'f-rate', autocomplete: 'off' });
   const error = h('p', { class: 'error', role: 'alert' });
@@ -674,13 +702,13 @@ function openPlace(p, then) {
     if (p && (p.name !== n || p.note !== about)) item.checks = [];
     item.name = n; item.note = about;
     if (!p) state.places.push(item);
-    save(); win.close(); draw(true); then?.(item); if (!then) toast('נשמר');
+    save(); win.close(); draw(true); then?.(item); if (!then) toast('נשמר'); syncPlaces();
   };
   const remove = async () => {
     const used = state.shifts.some((s) => s.placeId === p.id);
     if (!await ask(`למחוק את ${p.name}?`, used ? 'המשמרות שכבר נרשמו שם יישארו. המקום רק לא יופיע במשמרות חדשות.' : 'המקום יימחק מהרשימה.', 'כן, למחוק', true)) return;
-    if (used) p.gone = true; else state.places = state.places.filter((x) => x !== p);
-    save(); win.close(); draw(true); toast('נמחק');
+    if (used || kept(KEY_PLACES)[p.id]) p.gone = true; else state.places = state.places.filter((x) => x !== p);
+    save(); win.close(); draw(true); toast('נמחק'); syncPlaces();
   };
   const checks = h('div', {}, (p?.checks || []).map((c) => h('div', { class: 'check' }, h('span', { class: 'tag' }, 'לבדוק'), h('p', {}, c.text))));
   const win = sheet(p ? 'עריכת מקום' : 'מקום חדש', h('div', {}, checks, h('label', { for: 'f-name' }, 'שם המקום'), name, h('label', { for: 'f-note' }, 'כתובת או הערה (לא חובה)'), note, error,
@@ -695,7 +723,7 @@ function openChecks() {
     const all = allChecks();
     if (!all.length) { win?.close(); toast('הכול נבדק'); return; }
     list.replaceChildren(...all.map((c) => h('div', { class: 'check' }, h('b', {}, c.shift ? dayName(c.shift.date) : `מקום: ${c.place.name}`), h('p', {}, c.text),
-      h('div', { class: c.kind === 'name' ? '' : 'pair' }, h('button', { class: 'btn primary', onclick: () => { if (c.shift) openShift(c.shift); else openPlace(c.place); } }, 'לתקן'),
+      h('div', { class: c.kind === 'name' ? '' : 'pair' }, h('button', { class: 'btn', onclick: () => { if (c.shift) openShift(c.shift); else openPlace(c.place); } }, 'לתקן'),
         c.kind === 'name' ? '' : h('button', { class: 'btn', onclick: () => { approve(c); save(); draw(true); fill(); } }, c.kind === 'tip' ? 'לא היה טיפ' : 'זה נכון')))));
   };
   let win = null;
@@ -935,6 +963,17 @@ window.addEventListener('storage', (e) => { if (e.key === KEY && ready && !docum
 
 /* Coming back to the app: a new day needs a new summary, and there may be a new version. */
 let away = 0, worker2 = null, renew = false;
+/* A version that was given to everyone is already on the phone, and the old one is still on the screen. One press starts the app again with the new one.
+   An open window covers this, so nobody is stopped in the middle of writing. Whoever does not press gets it the next time the app opens. */
+function showFresh() {
+  if ($('strip')) return;
+  const press = (e) => { e.currentTarget.disabled = true; e.currentTarget.textContent = 'רגע...'; try { sessionStorage.setItem(KEY_NEXTNOTE, 'עברת לגרסה החדשה. הכול נשאר שמור.'); } catch { /* only the note is lost */ } location.reload(); };
+  document.documentElement.classList.add('demo');
+  document.body.prepend(h('div', { id: 'strip', role: 'status' }, h('b', {}, 'אתה בגרסה ישנה'), h('button', { onclick: press }, 'לעבור לגרסה החדשה')));
+}
+const lookForNew = () => worker2?.update().catch(() => {});
+setInterval(() => { if (!document.hidden) lookForNew(); }, 5 * 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) lookForNew(); });
 const reload = () => { if (!document.querySelector('dialog[open]:not(#halt)') && !$('lock')) location.reload(); else renew = true; };
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { away = Date.now(); return; }
@@ -942,7 +981,6 @@ document.addEventListener('visibilitychange', () => {
   if (read(KEY_ALWAYS) === '1' && Date.now() - away > 5 * 60000) { location.reload(); return; }
   if (renew) { reload(); return; }
   if (!document.querySelector('dialog[open]')) draw(true);
-  worker2?.update().catch(() => {});
 });
 
 let ready = false;
@@ -964,7 +1002,7 @@ async function start() {
   mirror();
   if ('serviceWorker' in navigator) {
     const had = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) reload(); });
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { if (NEXT) reload(); else showFresh(); } });
     navigator.serviceWorker.register('sw.js').then((r) => { worker2 = r; }).catch(() => {});
   }
   /* The shifts are loaded and saved while the password is being typed, so closing the app here loses nothing. */
@@ -978,7 +1016,7 @@ async function start() {
   for (;;) {
     part ||= await choosePart();
     if (part === 'team') {
-      const left = showTeam(asked); if (fromDemo) await openDevAgain(); if (guide) { guide = false; await openGuide(); }
+      const left = showTeam(asked); if (fromDemo) await openDevAgain(); await afterTry(); if (guide) { guide = false; await openGuide(); }
       if (await left === 'back') { write(KEY_MODE, null); part = null; continue; }
     }
     if (guide && apple) { guide = false; await openGuide(); }
@@ -986,7 +1024,7 @@ async function start() {
     if (!locked || await lockScreen(asked || part === 'team')) break;
     if (part !== 'team') { write(KEY_MODE, null); part = null; }
   }
-  ready = true; draw();
+  ready = true; draw(); if (teamToken()) syncPlaces(); await afterTry();
   if (fromDemo && hold) { go('sidur'); await openDevAgain(); }
   const pending = read(KEY_CODE) !== null, added = await adding;
   if (added) { draw(true); toast(`נטענו ${added} משמרות`); }

@@ -36,7 +36,7 @@ function everyone(r, again) {
   const open = r.tips.filter((t) => r.rows.some((x) => x.shift === t.shift && x.tip === null));
   if (!r.rows.length && !r.tips.length) return [h('section', { class: 'empty' }, h('h2', {}, 'אין שעות בחודש הזה'), h('p', {}, 'כאן מופיע מה שהעברת לשרת.'))];
   return [hero(payTotal(r.rows, pool)),
-    open.length ? h('section', { class: 'card glass alert-box' }, h('h2', {}, 'טיפים שעוד לא חולקו'), h('p', {}, 'כל עובד יראה את החלק שלו רק אחרי שתחלק.'), open.map((t) => h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, dayName(t.day)), h('strong', {}, money(t.amount))), t.place ? h('div', {}, t.place) : null, h('button', { class: 'btn', onclick: () => splitTip(t, r.rows.filter((x) => x.shift === t.shift), again) }, 'לחלק את הטיפ')))) : null,
+    open.length ? h('section', { class: 'card glass alert-box' }, h('h2', {}, 'טיפים שעוד לא חולקו'), h('p', {}, 'כל עובד יראה את החלק שלו רק אחרי שתחלק.'), open.map((t) => h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, dayName(t.day)), h('strong', {}, money(t.amount))), t.place ? h('div', {}, t.place) : null, h('button', { class: 'btn', onclick: () => splitTip(t, r.rows.filter((x) => x.shift === t.shift), again) }, 'לחלק את הטיפ', why1('כמה כל עובד מקבל'))))) : null,
     h('section', { class: 'card glass' }, h('h2', {}, 'לפי עובד'), h('p', {}, 'לחץ על שם כדי לראות כל יום.'), [...by].map(([k, rows]) => [k, rows, payTotal(rows, tipsOf(rows))]).sort((a, b) => b[2].all - a[2].all).map(([k, rows, t]) => h('button', { class: 'shift', onclick: () => {
       const win = sheet(nameOf(k, rows), h('div', {}, h('p', {}, monthName(r.month.slice(0, 7))), hero(t), h('section', { class: 'card glass' }, rows.map(payLine)), h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
     } }, h('div', { class: 'top' }, h('b', {}, nameOf(k, rows)), h('strong', {}, money(t.all))), h('div', {}, `${clock(t.min)} שעות, עבודה ${money(t.wages)}, טיפים ${money(t.tips)}`), String(k).startsWith('name ') ? h('small', {}, 'לא מחובר לעובד בסידור.') : null)),
@@ -77,7 +77,7 @@ function splitTip(t, rows, again) {
     if (r.error) { error.textContent = why(r.error); return; }
     win.close(); toast('הטיפ חולק'); again();
   };
-  const win = sheet('חלוקת טיפ', h('div', {}, h('p', {}, `${dayName(t.day)}: ${money(t.amount)}`), h('div', { class: 'pair' }, h('button', { class: 'btn', onclick: () => share(rows.map(() => 1)) }, 'שווה בשווה'), h('button', { class: 'btn', onclick: () => share(rows.map((r) => r.min)) }, 'לפי שעות')),
+  const win = sheet('חלוקת טיפ', h('div', {}, h('p', {}, `${dayName(t.day)}: ${money(t.amount)}`), h('div', { class: 'pair' }, h('button', { class: 'btn', onclick: () => share(rows.map(() => 1)) }, 'שווה בשווה', why1('כולם מקבלים אותו סכום')), h('button', { class: 'btn', onclick: () => share(rows.map((r) => r.min)) }, 'לפי שעות', why1('מי שעבד יותר מקבל יותר'))),
     rows.map((r, i) => h('div', {}, h('label', { for: `tip-${r.id}` }, `${r.name || 'בלי שם'} (${clock(r.min)} שעות)`), fields[i])), left, error, h('button', { class: 'btn primary', onclick: store }, 'שמירה'), h('button', { class: 'btn plain', onclick: () => win.close() }, 'ביטול')));
   show();
 }
@@ -144,7 +144,7 @@ function openSend() {
         const bad = await sendAll(toSend(map)); b.disabled = false;
         if (bad) { error.textContent = `${why(bad)} מה שבטלפון לא השתנה, ואפשר לנסות שוב.`; return; }
         win.close(); toast('עבר לשרת. בטלפון הכול נשאר.'); redrawTeam();
-      } }, 'אני מאשר, להעביר לשרת')].filter(Boolean));
+      } }, 'אני מאשר, להעביר לשרת', why1('בטלפון הכול נשאר'))].filter(Boolean));
   };
   const win = sheet('העברת שעות ושכר לשרת', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'לא עכשיו')));
   fill();
@@ -154,7 +154,7 @@ function openSend() {
 /* Runs on the real server, from the phone of the manager or the dev: makes two test workers and a test leader, and they try to reach what is not theirs. */
 function openCheck() {
   const list = h('div', {}), go1 = h('button', { class: 'btn primary', onclick: () => run() }, 'להתחיל את הבדיקה');
-  const win = sheet('בדיקת אבטחה', h('div', {}, h('p', {}, `יומית יוצרת שני עובדי בדיקה וראש צוות לבדיקה, נכנסת בתור כל אחד מהם ומנסה לראות ולשנות דברים שאסור. בסוף הם נמחקים.${DEMO ? ' במצב בדיקה גם השרת מזויף.' : ''}`), list, go1, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  const win = sheet('בדיקה שהשכר מוסתר', h('div', {}, h('p', {}, `יומית יוצרת שני עובדי בדיקה וראש צוות לבדיקה, נכנסת בתור כל אחד מהם ומנסה לראות ולשנות דברים שאסור. בסוף הם נמחקים.${DEMO ? ' במצב בדיקה גם השרת מזויף.' : ''}`), list, go1, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
   async function run() {
     go1.disabled = true; list.replaceChildren();
     let bad = 0; const boss = teamToken(), NAMES = ['בדיקה א', 'בדיקה ב', 'בדיקה ראש צוות'], GROUP = 'קבוצת בדיקה', tag = `test${uid()}`.slice(0, 30), day = today(), new64 = () => hex(crypto.getRandomValues(new Uint8Array(32)));
@@ -193,6 +193,7 @@ function openCheck() {
       show((await call('manager_set', { p_token: b, p_person: id(NAMES[1]) })).error === 'dev' && (await call('manager_set', { p_token: l, p_person: id(NAMES[2]) })).error === 'dev', 'עובד וראש צוות מנסים להפוך למנהל');
       const denied = async (fn, args, word) => (await Promise.all([b, l].map((t) => call(fn, { p_token: t, ...args })))).every((x) => x.error === word), dev = all.find((p) => p.role === 'dev'), head = all.find((p) => p.role === 'manager');
       show(await denied('users', {}, 'manager'), 'עובד וראש צוות מנסים לראות את כל המשתמשים והקודים');
+      show(await denied('watch', {}, 'dev') && (T.data?.me?.role !== 'manager' || (await call('watch', { p_token: boss })).error === 'dev'), 'מי שאינו מתכנת מנסה לראות אזהרות על ניסיונות כניסה');
       show(await denied('release', { p_person: id(NAMES[0]) }, 'manager'), 'עובד וראש צוות מנסים לנתק מכשיר של מישהו אחר');
       show(await denied('power', { p_stop: false }, 'dev'), 'עובד וראש צוות מנסים להפעיל ולעצור את האפליקציה');
       show((await call('login', { p_name: A.name, p_code: A.code, p_token: new64(), p_label: 'בדיקה' })).error === 'busy', 'מכשיר שני מנסה להיכנס עם אותו קוד');

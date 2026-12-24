@@ -1,6 +1,7 @@
 /* Makes the app open without internet. Raise both numbers with every new version.
-   The folder next/ holds a version that only the dev has. It keeps its own copy, so neither one touches the files of the other. */
-const NEXT = self.registration.scope.endsWith('/next/'), CACHE = NEXT ? 'yomitnext-15' : 'yomit-15';
+   The folder next/ holds a version that only the dev has. It keeps its own copy, so neither one touches the files of the other.
+   The folder old/ holds older versions for a day with a problem. They always come from the internet. */
+const NEXT = self.registration.scope.endsWith('/next/'), CACHE = NEXT ? 'yomitnext-18' : 'yomit-18';
 const FILES = ['./', 'style.css', 'app.js', 'team.js', 'demo.js', 'pay.js', ...(NEXT ? [] : ['manifest.webmanifest']), 'start.json', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-android-192.png', 'icon-android-512.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
@@ -10,6 +11,6 @@ self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith(CACHE.replace(/\d+$/, '')) && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', (e) => {
-  if (e.request.method !== 'GET' || !e.request.url.startsWith(self.registration.scope) || e.request.url.startsWith(`${self.registration.scope}next/`)) return;
+  if (e.request.method !== 'GET' || !e.request.url.startsWith(self.registration.scope) || /^(next|old)\//.test(e.request.url.slice(self.registration.scope.length))) return;
   e.respondWith(caches.open(CACHE).then(async (c) => (await c.match(e.request.mode === 'navigate' ? './' : e.request, { ignoreSearch: true })) || fetch(e.request)));
 });

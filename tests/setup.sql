@@ -236,6 +236,28 @@ create table if not exists yomit.tips (
 create table if not exists yomit.alive (id int primary key check (id = 1), at timestamptz not null default now());
 create table if not exists yomit.tries (at timestamptz not null default now(), ip text not null);
 create table if not exists yomit.log (at timestamptz not null default now(), person_id uuid, action text not null, detail jsonb);
+-- What kind of phone it is, only from this list. The phone says it by itself, so whatever else it says is not kept.
+create or replace function yomit.kind(p_label text) returns text language sql immutable set search_path = '' as
+$$ select coalesce((select k from unnest(array['אייפון', 'סמסונג', 'אנדרואיד', 'מחשב']) k where starts_with(btrim(coalesce(p_label, '')), k)), 'מכשיר לא מזוהה') $$;
+-- Someone had the right code of a person who is connected on another phone, and was refused. Only the dev hears about it.
+-- Who, when and what kind of phone, and never a code. Nothing here is ever deleted: the dev only marks that it was seen.
+do $$
+begin
+  if to_regclass('yomit.knocks') is null then
+    create table yomit.knocks (
+      id bigint generated always as identity primary key,
+      person_id uuid not null references yomit.people (id),
+      device text not null check (device in ('אייפון', 'סמסונג', 'אנדרואיד', 'מחשב', 'מכשיר לא מזוהה')),
+      n int not null default 1 check (n > 0), -- tries of the same kind of phone within 10 minutes are one line
+      at timestamptz not null default now(),
+      last timestamptz not null default now(),
+      seen_dev timestamptz
+    );
+    create index knocks_person on yomit.knocks (person_id, last desc);
+    -- The ones from before version 16 of this file were only in the log.
+    insert into yomit.knocks (person_id, device, at, last) select l.person_id, yomit.kind(l.detail ->> 'label'), l.at, l.at from yomit.log l join yomit.people p on p.id = l.person_id where l.action = 'login_busy' order by l.at;
+  end if;
+end $$;
 
 -- Nobody can ever have two connected phones, whatever the functions do. Whoever had more than one before version 13 keeps the one
 -- that was used last. There is no waiting for an approval any more.
@@ -259,6 +281,7 @@ create or replace function yomit.snapshot() returns jsonb language sql stable se
     'members', coalesce((select jsonb_agg(to_jsonb(x)) from yomit.members x), '[]'),
     'places', coalesce((select jsonb_agg(to_jsonb(x)) from yomit.places x), '[]'),
     'reports', coalesce((select jsonb_agg(to_jsonb(x)) from yomit.reports x), '[]'),
+    'knocks', coalesce((select jsonb_agg(to_jsonb(x)) from yomit.knocks x), '[]'),
     'people', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'role', p.role, 'active', p.active)) from yomit.people p), '[]'))
 $$;
 
@@ -304,6 +327,12 @@ exception when others then return '?';
 end $$;
 
 -- ---------- entering ----------
+create or replace function yomit.knock(p_person uuid, p_label text) returns void language plpgsql volatile set search_path = '' as $$
+declare v_kind text := yomit.kind(p_label);
+begin
+  update yomit.knocks set n = n + 1, last = now() where id = (select k.id from yomit.knocks k where k.person_id = p_person and k.device = v_kind and k.seen_dev is null and k.last > now() - interval '10 minutes' order by k.id desc limit 1);
+  if not found then insert into yomit.knocks (person_id, device) values (p_person, v_kind); end if;
+end $$;
 -- The phone makes its own long random token and sends it here, so a lost answer can simply be asked for again.
 create or replace function public.yomit_login(p_name text, p_code text, p_token text, p_label text) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
@@ -318,7 +347,10 @@ begin
     insert into yomit.tries (ip) values (v_ip);
     return yomit.no('wrong');
   end if;
-  if v.role <> 'dev' and yomit.stopped() then return yomit.err('stopped'); end if;
+  if v.role <> 'dev' and yomit.stopped() then
+    if exists (select from yomit.devices where person_id = v.id and status = 'ok' and token_hash <> yomit.mark(p_token)) then perform yomit.knock(v.id, p_label); end if;
+    return yomit.err('stopped');
+  end if;
   select * into d from yomit.devices where token_hash = yomit.mark(p_token);
   if d.id is not null then
     if d.person_id <> v.id or d.status <> 'ok' then return yomit.err('again'); end if;
@@ -326,7 +358,7 @@ begin
   end if;
   -- One person, one phone. This is said only to someone who has the right code.
   if exists (select from yomit.devices where person_id = v.id and status = 'ok') then
-    perform yomit.note(v.id, 'login_busy', jsonb_build_object('label', yomit.tidy(p_label, 40)));
+    perform yomit.knock(v.id, p_label);
     return yomit.err('busy');
   end if;
   insert into yomit.devices (person_id, token_hash, label, status) values (v.id, yomit.mark(p_token), yomit.tidy(p_label, 40), 'ok');
@@ -346,7 +378,7 @@ begin
 end $$;
 
 -- ---------- what everyone sees ----------
-create or replace function yomit.version() returns int language sql immutable set search_path = '' as $$ select 15 $$;
+create or replace function yomit.version() returns int language sql immutable set search_path = '' as $$ select 16 $$;
 drop function if exists public.yomit_state(text, date); -- the one from before version 8
 create or replace function public.yomit_state(p_token text, p_week date default null, p_app int default null) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
@@ -402,7 +434,8 @@ begin
     o := yomit.owner_of(p_token);
     if o.id is not null then v_out := v_out || jsonb_build_object('back', (select back from yomit.power where id = 1)); end if;
   end if;
-  if v.role = 'dev' then v_out := v_out || jsonb_build_object('news', (select count(*) from yomit.reports where not seen_dev));
+  if v.role = 'dev' then v_out := v_out || jsonb_build_object('news', (select count(*) from yomit.reports where not seen_dev),
+    'knocks', (select count(distinct k.person_id) from yomit.knocks k join yomit.people p on p.id = k.person_id where p.active and k.seen_dev is null));
   elsif v.role = 'manager' then v_out := v_out || jsonb_build_object('news', (select count(*) from yomit.reports where not seen_manager)); end if;
   return v_out;
 end $$;
@@ -495,6 +528,29 @@ begin
   if v.id is null then return yomit.no('dev'); end if;
   return jsonb_build_object('ok', true, 'list', coalesce((select jsonb_agg(jsonb_build_object('name', p.name, 'role', p.role, 'label', d.label, 'mine', p.id = v.id) order by array_position(array['dev', 'manager', 'leader', 'worker'], p.role), p.name)
     from yomit.devices d join yomit.people p on p.id = d.person_id where d.status = 'ok' and p.active and d.here > now() - interval '25 seconds'), '[]'));
+end $$;
+-- For the dev only: which version everyone has, when it was last open, and who tried to enter from another phone.
+create or replace function public.yomit_watch(p_token text) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+declare v yomit.people := yomit.who(p_token, 'dev');
+begin
+  if v.id is null then return yomit.no('dev'); end if;
+  return jsonb_build_object('ok', true, 'people', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'app', d.app, 'on', coalesce(d.status = 'ok', false),
+      'seen', to_char(greatest(d.seen, d.here) at time zone 'Asia/Jerusalem', 'YYYY-MM-DD"T"HH24:MI'),
+      'until', (select max(k.last) from yomit.knocks k where k.person_id = p.id),
+      'knocks', coalesce((select jsonb_agg(jsonb_build_object('device', k.device, 'n', k.n, 'at', to_char(k.last at time zone 'Asia/Jerusalem', 'YYYY-MM-DD"T"HH24:MI'), 'fresh', k.seen_dev is null) order by k.last desc, k.id desc)
+        from (select * from yomit.knocks x where x.person_id = p.id order by x.seen_dev is null desc, x.last desc, x.id desc limit 50) k), '[]')))
+    from yomit.people p left join lateral (select * from yomit.devices x where x.person_id = p.id order by x.status = 'ok' desc, x.seen desc limit 1) d on true where p.active), '[]'));
+end $$;
+-- The dev saw them. Only what was already on the screen is marked, so a try that came meanwhile stays red.
+create or replace function public.yomit_watch_seen(p_token text, p_person uuid, p_until timestamptz) returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare v yomit.people := yomit.who(p_token, 'dev');
+begin
+  if v.id is null then return yomit.no('dev'); end if;
+  if p_person is null or p_until is null then return yomit.err('bad'); end if;
+  update yomit.knocks set seen_dev = now() where person_id = p_person and seen_dev is null and last <= p_until;
+  return jsonb_build_object('ok', true);
 end $$;
 -- Stopping the app for everyone else, and bringing it back. p_back is the older version that people may use meanwhile, or nothing.
 -- When it is back, everyone may use every version again, and nobody is marked any more.

@@ -256,7 +256,7 @@ async function ranks({ ok, login, see, wage, devCode, boss, idM, D, S2 }) {
 
   /* the dev */
   r = await wage(dev); ok('the dev sees everything the manager sees', r.role === 'dev' && /6111/.test(digits(r)) && /6555/.test(digits(r)) && /6444/.test(digits(r)) && r.tips.length > 0, r);
-  r = await rpc('state', { p_token: dev, p_week: D, p_app: 8 }); ok('and the versions', r.dev.server === 15 && r.dev.stopped === false && r.dev.phones.some((x) => x.app === 8) && r.people.length > 5, r.dev);
+  r = await rpc('state', { p_token: dev, p_week: D, p_app: 8 }); ok('and the versions', r.dev.server === 16 && r.dev.stopped === false && r.dev.phones.some((x) => x.app === 8) && r.people.length > 5, r.dev);
   r = await rpc('manager_set', { p_token: dev, p_person: idDev }); ok('the dev stays the dev', r.error === 'rank', r);
   await group(boss, { p_id: null, p_name: 'Two', p_leader: ID.Shir, p_members: [ID.Noa], p_wages: true });
   r = await rpc('manager_set', { p_token: dev, p_person: ID.Shir, p_code: 'shir1' }); ok('a weak code for a manager is refused', r.error === 'weak' && (await see(boss)).me.role === 'manager', r);
@@ -362,6 +362,33 @@ async function power({ ok, login, see, wage, pick, devCode, managerCode, boss, i
     const at = str((await db.query('select here from yomit.devices where here is not null order by 1')).rows); await status(w2); ok('online: not written again at once', at === str((await db.query('select here from yomit.devices where here is not null order by 1')).rows), 0);
     await db.query("update yomit.devices set here = now() - interval '26 seconds' where here is not null"); ok('online: whoever closed the app is gone from the list, and still connected', (await names()) === '' && (await see(w2)).status === 'ok', 0);
     await status(w2); await rpc('power', { p_token: dev, p_stop: true }); await db.query('update yomit.devices set here = null'); await status(w2); await status(dev); ok('online: while the app is stopped only the dev counts', (await names()) === 'dev', await names()); await rpc('power', { p_token: dev, p_stop: false });
+  }
+  /* Version 16: the version of everyone, and who tried to enter from another phone */
+  {
+    const watch = (t) => rpc('watch', { p_token: t }), of = async (id) => (await watch(dev)).people.find((x) => x.id === id), seen = (t, id, until) => rpc('watch_seen', { p_token: t, p_person: id, p_until: until });
+    const bad = [['the manager', boss], ['a worker', w2], ['a stranger', newToken()], ['no token', null], ['quotes', "' or 1=1 --"]];
+    for (const [who, t] of bad) {
+      r = await watch(t); ok(`watch: ${who} CAN NOT see it`, r.error === 'dev' && Object.keys(r).length === 1, r); r = await seen(t, idW, '2099-01-01'); ok(`watch: ${who} CAN NOT mark as seen`, r.error === 'dev', r);
+      r = await status(t); ok(`watch: ${who} is not told that there was a try`, !('knocks' in r), r);
+    }
+    r = await of(idW); ok('watch: the tries from before are waiting', r.knocks.length >= 1 && r.knocks.every((k) => k.fresh) && r.on, r);
+    await seen(dev, idW, r.until); r = await of(idW); const kept1 = r.knocks.length; ok('watch: seen, and still in the list', kept1 >= 1 && r.knocks.every((k) => !k.fresh), r);
+    const hot = (await status(dev)).knocks, tryIt = (label, code = 'wendy77') => rpc('login', { p_name: 'Wendy', p_code: code, p_token: newToken(), p_label: label });
+    r = await tryIt('סמסונג, בדפדפן'); ok('watch: another phone is refused', r.error === 'busy', r);
+    r = await of(idW); ok('watch: and the dev is told who, when and what', r.knocks.length === kept1 + 1 && r.knocks[0].fresh && r.knocks[0].device === 'סמסונג' && r.knocks[0].n === 1 && /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(r.knocks[0].at) && (await status(dev)).knocks === hot + 1, r);
+    const until = r.until; await tryIt('סמסונג'); r = await of(idW); ok('watch: the same kind again is counted on one line', r.knocks.length === kept1 + 1 && r.knocks[0].n === 2, r);
+    await seen(dev, idW, until); ok('watch: a try that came after the screen was loaded stays red', (await of(idW)).knocks[0].fresh, 0);
+    await tryIt('אייפון'); await tryIt('wendy77 my code is wendy77'); r = await of(idW); ok('watch: a code that is written as the kind of phone is not kept', r.knocks.length === kept1 + 3 && r.knocks[0].device === 'מכשיר לא מזוהה' && !JSON.stringify(await watch(dev)).toLowerCase().includes('wendy'), r);
+    if (window.db) { const all = JSON.stringify([(await db.query('select * from yomit.knocks')).rows, (await db.query('select * from yomit.log')).rows]); ok('watch: no code in the lists of the server', ![W.code, L.code, devCode, managerCode, 'wendy77', 'myowncode8642'].some((c) => all.includes(`"${c}"`) || all.includes(c.replace(/-/g, ''))), 0); }
+    r = await tryIt('מחשב', 'wendy78'); ok('watch: a wrong code does not blame anyone', r.error === 'wrong' && (await of(idW)).knocks.length === kept1 + 3, r);
+    r = await rpc('login', { p_name: '', p_code: managerCode, p_token: newToken(), p_label: 'מחשב' }); if (r.error === 'busy') ok('watch: the manager too', (await of(idM)).knocks[0].device === 'מחשב', r);
+    await rpc('power', { p_token: dev, p_stop: true }); r = await tryIt('מחשב'); const x = await of(idW); await rpc('power', { p_token: dev, p_stop: false }); ok('watch: also while the app is stopped, with the same answer as always', r.error === 'stopped' && x.knocks[0].device === 'מחשב', [r, x]);
+    await rpc('state', { p_token: w2, p_week: D, p_app: 15 }); ok('watch: the version of each', (await of(idW)).app === 15, 0); await rpc('state', { p_token: w2, p_week: D, p_app: 18 }); ok('watch: and after an update', (await of(idW)).app === 18, 0);
+    r = await watch(dev); ok('watch: only these things', r.people.every((p) => Object.keys(p).sort().join() === 'app,id,knocks,on,seen,until' && p.knocks.every((k) => Object.keys(k).sort().join() === 'at,device,fresh,n')), r.people[0]);
+    ok('watch: nonsense is refused', (await seen(dev, null, until)).error === 'bad' && (await seen(dev, idW, null)).error === 'bad', 0);
+    const n1 = (await of(idW)).knocks.length; await seen(dev, idW, (await of(idW)).until); r = await of(idW); ok('watch: after it was seen nothing is red, and nothing is gone', r.knocks.length === n1 && r.knocks.every((k) => !k.fresh), r);
+    ok('watch: the list for the manager has none of this', !/knock|"app"|"seen"/.test(JSON.stringify([await users(boss), await see(boss)])), 0);
+    if (window.db) for (const t of [boss, w2, dev]) for (const q of ['select * from yomit.knocks', 'update yomit.knocks set seen_dev = now()', 'delete from yomit.knocks', 'select * from yomit.log', "select yomit.knock(null, 'x')"]) { r = await raw(q, t); ok(`RLS: CAN NOT: ${q}`, typeof r === 'string' && r.startsWith('refused'), r); }
   }
   /* Version 15: places, messages about problems, and an older version while the app is stopped */
   {

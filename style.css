@@ -310,6 +310,8 @@ textarea { height: auto; min-height: 120px; padding: 12px 14px; line-height: 1.4
 .message .chips { margin-top: 10px; } .message .chips button { flex: 1; padding: 0 8px; } span.state { flex: none; padding: 2px 12px; border-radius: 12px; font-size: 15px; font-weight: 700; background: var(--faint); border: 1px solid var(--edge); }
 span.state.doing { background: var(--gold); color: #241A00; } span.state.done { background: var(--mint); color: #05251B; }
 
+.handled { margin-top: 18px; border-top: 1px solid var(--line); } .handled summary { font-size: 20px; }
+
 /* ---------- all the users ---------- */
 .who { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; } .who b { min-width: 0; font-size: 21px; overflow-wrap: anywhere; }
 .ver, .rank-tag { flex: none; padding: 2px 12px; border-radius: 12px; font-size: 16px; font-weight: 700; } .ver { border: 1px solid var(--mint); color: var(--mint); } .ver.none { border-color: var(--edge); color: var(--dim); } .ver.old { background: #FF9A3D; border-color: #FF9A3D; color: #241A00; }

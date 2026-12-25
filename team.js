@@ -8,6 +8,7 @@ const T = { data: null, week: null, note: '', offline: '', turn: 0, busy: false,
 let teamShell = false, leaveShell = null;
 
 const WHY = {
+  trial: 'משתמש ניסיון, שום דבר לא נשמר.', group: 'כדי לראות בתור ראש צוות צריך לבחור קבוצה.',
   wrong: 'השם או הקוד לא נכונים. כתוב אותם בדיוק כמו בהודעה שקיבלת.', slow: 'יותר מדי ניסיונות. נסה שוב בעוד רבע שעה.', again: 'משהו השתבש. נסה שוב.',
   full: 'המשמרת כבר מלאה. מישהו הספיק לפניך.', closed: 'הסידור סגור לשינויים. דבר עם המנהל.', past: 'המשמרת כבר התחילה.', overlap: 'יש כבר משמרת אחרת באותן שעות.',
   gone: 'זה כבר לא קיים. הסידור התעדכן.', notmine: 'זו לא משמרת שלך.', manager: 'רק המנהל יכול לעשות את זה.', many: 'כבר רשומים יותר אנשים. הסר קודם מישהו.',
@@ -83,7 +84,7 @@ window.addEventListener('load', () => document.addEventListener('visibilitychang
 /* ---------- a new version is first only for the dev ---------- */
 /* The regular version is in the main folder, and the one that waits for an approval is in next/. Both read and write the same data on the phone
    and talk to the same server, so moving between them moves and deletes nothing. Who is the dev is said by the server. */
-const NEXT = /\/next\/(index\.html)?$/.test(location.pathname), ROOT = location.pathname.replace(/(next\/)?(index\.html)?$/, '');
+const NEXT = /\/next\/(index\.html)?$/.test(location.pathname), ROOT = location.pathname.replace(/((next|try)\/)?(index\.html)?$/, '');
 const KEY_NEXT = 'yomit.next', KEY_NEXTTRY = 'yomit.nexttry', KEY_NEXTNOTE = 'yomit.nextnote';
 /* The steps of the open windows leave the history first, so the back button does not return to the version that was left. */
 function moveTo(folder, note) {
@@ -106,6 +107,7 @@ const versionAt = async (folder) => { const r = await fetch(`${ROOT}${folder}sw.
 const lastRole = () => { try { return teamToken() ? JSON.parse(read(KEY_TEAMLAST)).data.me.role : null; } catch { return null; } };
 /* Runs before anything is shown. True: this page is on its way to the other version. */
 async function otherVersion() {
+  if (TRY) return false; /* the second icon has no other version to go to */
   if (await backAgain()) return true;
   let note = null; try { note = sessionStorage.getItem(KEY_NEXTNOTE); sessionStorage.removeItem(KEY_NEXTNOTE); } catch { /* no note */ }
   if (note) setTimeout(() => toast(note), 900);
@@ -200,6 +202,7 @@ async function backAgain() {
 /* What each older version does not have, and which parts were changed after it. A part that was not changed probably has the same problem.
    With every new version: add the one before it here, and put its files in old/ (tools/old.ps1). */
 const PAST = [
+  { v: 18, big: false, changed: ['login', 'all'], less: 'הרשימה הנפרדת של הודעות שטופלו, וקוד הניסיון של המתכנת' },
   { v: 17, big: false, changed: ['login', 'all'], less: 'הגרסה שליד כל משתמש, והאזהרה על ניסיון כניסה ממכשיר אחר. את שתיהן רואה רק המתכנת' },
   { v: 16, big: false, changed: ['sidur', 'all'], less: 'הסידור הנקי לפי ימים, הרשימה המשותפת של מקומות העבודה, והכפתור לכתיבת הודעה על תקלה' },
   { v: 15, big: true, changed: ['all'], less: 'כל מה שחסר ב-16, וגם התפריטים והצבעים החדשים וההודעה על גרסה חדשה' },
@@ -295,15 +298,17 @@ function reportForm(sent) {
 const shortDay = (iso) => `${DAYS[dateOf(iso).getDay()]} \u2066${shortDate(iso)}\u2069`;
 const whenText = (at) => `${shortDay(at.slice(0, 10))}, \u2066${at.slice(11)}\u2069`;
 function openReports() {
-  const boss = isTop(myRole()), list = h('div', {});
+  const boss = isTop(myRole()), list = h('div', {}); let past = false; /* past: is the list of what was handled open */
   const load = async () => {
     const r = await call('reports', { p_token: teamToken() }); if (!win.el.isConnected) return;
     if (r.error) { list.replaceChildren(h('p', { class: 'error' }, why(r.error)), h('button', { class: 'btn', onclick: load }, 'לנסות שוב')); return; }
-    const waits = mineToSend().length;
-    list.replaceChildren(waits ? h('p', {}, waits === 1 ? 'הודעה אחת מחכה לאינטרנט.' : `${waits} הודעות מחכות לאינטרנט.`) : '', h('h2', { class: 'users-head' }, r.all ? 'כל ההודעות' : 'ההודעות שלי'), ...(r.list.length ? r.list.map((x) => one(x, r)) : [h('p', {}, r.all ? 'עוד אין הודעות.' : 'עוד לא שלחת הודעות.')]));
-    if (r.all && r.list.some((x) => x.fresh)) { await call('reports_seen', { p_token: teamToken() }); T.news = 0; redrawTeam(); }
+    /* What was handled leaves the list at once, and waits in a list of its own. Nothing is deleted. */
+    const waits = mineToSend().length, still = r.list.filter((x) => x.state !== 'done'), done = r.list.filter((x) => x.state === 'done');
+    list.replaceChildren(waits ? h('p', {}, waits === 1 ? 'הודעה אחת מחכה לאינטרנט.' : `${waits} הודעות מחכות לאינטרנט.`) : '', h('h2', { class: 'users-head' }, r.all ? 'כל ההודעות' : 'ההודעות שלי'), ...(still.length ? still.map((x) => one(x, r)) : [h('p', {}, done.length ? 'אין הודעות שמחכות. כולן טופלו.' : r.all ? 'עוד אין הודעות.' : 'עוד לא שלחת הודעות.')]),
+      done.length ? h('details', { class: 'handled', open: past, ontoggle: (e) => { past = e.target.open; } }, h('summary', {}, `טופלו (${done.length})`), done.map((x) => one(x, r))) : '');
+    if (r.all && r.list.some((x) => x.fresh) && !(await call('reports_seen', { p_token: teamToken() })).error) { T.news = 0; redrawTeam(); }
   };
-  const change = async (b, x, k) => { if (x.state === k) return; b.disabled = true; const r = await call('report_state', { p_token: teamToken(), p_id: x.id, p_state: k }); toast(r.error ? why(r.error) : `סומן: ${STATES[k]}`); await load(); };
+  const change = async (b, x, k) => { if (x.state === k) return; b.disabled = true; const r = await call('report_state', { p_token: teamToken(), p_id: x.id, p_state: k }); toast(r.error ? why(r.error) : k === 'done' ? 'ההודעה עברה ל"טופלו"' : `סומן: ${STATES[k]}`); await load(); };
   const one = (x, r) => h('div', { class: 'row message' },
     h('div', { class: 'top' }, h('b', {}, r.all ? `${x.name}${x.name === RANK[x.role] ? '' : `, ${RANK[x.role]}`}` : whenText(x.at)), x.fresh ? h('span', { class: 'tag' }, 'חדשה') : null, r.can ? null : h('span', { class: `state ${x.state}` }, STATES[x.state])),
     h('small', {}, `${r.all ? `${whenText(x.at)}, ` : ''}${x.app ? `גרסה ${x.app}` : 'גרסה לא ידועה'}`), h('p', { class: 'said' }, x.text),
@@ -327,8 +332,8 @@ async function joinPlaces() {
   const token = teamToken(); if (!token || !isTop(myRole())) return { error: 'manager' };
   let r = await call('places', { p_token: token }); if (r.error) return r;
   T.placesAt = Date.now(); T.places = r.list; if (!onPhone()) return r;
-  const map = kept(KEY_PLACES), before = new Map(state.places.map((p) => [p.id, lookOf(p)])), used = new Set(Object.values(map).map((m) => m.id)); let sent = false;
-  const save1 = async (id, p) => { const x = await call('place_save', { p_token: token, p_id: id, p_name: p.name, p_note: p.note, p_gone: p.gone }); if (!x.error) sent = true; return x; };
+  const map = kept(KEY_PLACES), before = new Map(state.places.map((p) => [p.id, lookOf(p)])), used = new Set(Object.values(map).map((m) => m.id)); let sent = false, trial = false;
+  const save1 = async (id, p) => { const x = await call('place_save', { p_token: token, p_id: id, p_name: p.name, p_note: p.note, p_gone: p.gone }); if (!x.error) sent = true; if (x.error === 'trial') trial = true; return x; };
   for (const [id, p] of before) {
     const was = map[id], far = was && r.list.find((x) => x.id === was.id);
     if (!far) {
@@ -356,7 +361,7 @@ async function joinPlaces() {
   }
   if (changed && !DEMO && !save()) return r;
   write(KEY_PLACES, JSON.stringify(map));
-  return r;
+  return trial ? { ...r, error: 'trial' } : r;
 }
 
 /* A window that opened just now does not get above it. */
@@ -391,6 +396,7 @@ function takeTeamLink(hash) {
 const teamLink = () => { try { const l = JSON.parse(read(KEY_TEAMLINK)); return l && typeof l.code === 'string' && typeof l.name === 'string' ? l : null; } catch { return null; } };
 const linkOf = (l) => (DEMO ? '#demo' : l?.code ? `#t=${l.code}&n=${encodeURIComponent(l.name)}` : '#t');
 const baseLink = () => location.origin + ROOT; /* also from the new version, everyone gets the address of the regular one */
+const hereLink = () => baseLink() + (TRY ? 'try/' : ''); /* the address of this icon */
 const niceCode = (c) => c.replace(/-/g, '').replace(c.replace(/-/g, '').length === 9 ? /(.{3})(?=.)/g : /(.{4})(?=.)/g, '$1-');
 
 /* ---------- first screens ---------- */
@@ -446,7 +452,7 @@ function loginCard() {
     h('h2', {}, wrongBrowser ? (apple ? 'קודם פותחים בספארי' : 'קודם פותחים בכרום') : 'קודם מתקינים, ואז נכנסים'),
     h('p', {}, wrongBrowser ? 'הקוד שלך נקשר למקום הראשון שנכנסים בו. לכן העתק את הקישור ופתח אותו שם.' : 'הקוד שלך נקשר למקום הראשון שנכנסים בו. הוסף את יומית למסך הבית, פתח אותה מהאייקון, ושם הקלד את השם והקוד.'),
     l?.code ? h('div', { class: 'check' }, h('p', {}, `השם: ${l.name}`), h('p', { class: 'code', dir: 'ltr' }, niceCode(l.code))) : null,
-    wrongBrowser ? h('button', { class: 'btn primary', onclick: () => copyText(baseLink() + linkOf(l), 'הקישור הועתק') }, 'העתקת הקישור') : h('button', { class: 'btn primary', onclick: () => openGuide() }, 'איך מתקינים'),
+    wrongBrowser ? h('button', { class: 'btn primary', onclick: () => copyText(hereLink() + linkOf(l), 'הקישור הועתק') }, 'העתקת הקישור') : h('button', { class: 'btn primary', onclick: () => openGuide() }, 'איך מתקינים'),
     h('button', { class: 'btn plain', onclick: () => { T.anyway = true; draw(true); } }, 'להיכנס כאן בכל זאת'))];
   const name = h('input', { type: 'text', id: 't-name', autocomplete: 'name', maxlength: '60' }), code = h('input', { type: 'text', id: 't-code', dir: 'ltr', autocomplete: 'off', autocapitalize: 'none', maxlength: '40', placeholder: '000-000-000' });
   name.value = l?.name || ''; code.value = l?.code ? niceCode(l.code) : '';
@@ -476,6 +482,8 @@ async function enterTeam(name, code, quiet) {
     const r = await call('login', { p_name: name, p_code: code, p_token: token, p_label: label });
     if (r.error === 'again') { leaveLater(token); write(KEY_NEWTOKEN, null); await flushOut(); continue; }
     if (r.error) return why(r.error);
+    /* The code of a real person is not left stuck on the icon of the test user. */
+    if (TRY && !r.trial) { leaveLater(token); write(KEY_NEWTOKEN, null); await flushOut(); return 'כאן נכנסים רק עם קוד ניסיון. עם קוד רגיל נכנסים ביומית הרגילה.'; }
     const old = teamToken(); if (!write(KEY_TEAM, token)) return 'לא הצלחתי לשמור בטלפון.';
     if (old && old !== token) { leaveLater(old); await flushOut(); }
     write(KEY_NEWTOKEN, null); write(KEY_TEAMLINK, null); T.note = ''; T.data = null; T.week = null;
@@ -836,8 +844,8 @@ function editGroup(g, done) {
 }
 
 /* ---------- the entrance of the dev, and of the manager ---------- */
-const NEED_SERVER = 16; /* the version of setup.sql that this app needs */
-const HISTORY = ['18: הגרסה של כל משתמש, ואזהרה על ניסיון כניסה ממכשיר אחר', '17: סידור נקי לפי ימים, מקומות עבודה משותפים, הודעות על תקלות וחזרה זמנית לגרסה קודמת', '16: תפריטים, צבע אחד, מי מחובר עכשיו והודעת גרסה חדשה', '15: כל הניהול במקום אחד, ודרך אחת להוסיף עובד', '14: גרסה חדשה יוצאת קודם רק למתכנת', '13: כל המשתמשים, מכשיר אחד לכל קוד, ועצירת האפליקציה', '12: התנתקות מהחשבון בהגדרות', '11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
+const NEED_SERVER = 17; /* the version of setup.sql that this app needs */
+const HISTORY = ['19: הודעות שטופלו עוברות לרשימה נפרדת, וקוד ניסיון למתכנת', '18: הגרסה של כל משתמש, ואזהרה על ניסיון כניסה ממכשיר אחר', '17: סידור נקי לפי ימים, מקומות עבודה משותפים, הודעות על תקלות וחזרה זמנית לגרסה קודמת', '16: תפריטים, צבע אחד, מי מחובר עכשיו והודעת גרסה חדשה', '15: כל הניהול במקום אחד, ודרך אחת להוסיף עובד', '14: גרסה חדשה יוצאת קודם רק למתכנת', '13: כל המשתמשים, מכשיר אחד לכל קוד, ועצירת האפליקציה', '12: התנתקות מהחשבון בהגדרות', '11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
 /* What everyone has, what waits for the dev, and the way between them. */
 function openVersions() {
   const box = h('div', {}); let live = null, next = null, failed = false;
@@ -865,6 +873,7 @@ function openManage() {
     const messages = wideTile(T.news ? `הודעות מהמשתמשים (${T.news} חדשות)` : 'הודעות מהמשתמשים', d ? 'מי כתב, מה התקלה, ומה מצב הטיפול' : 'מי כתב, מה התקלה, ומה מצב הטיפול בה', 'bell', openReports, T.news ? 'main' : '');
     box.replaceChildren(
       d ? part('משתמשים', h('div', { class: 'tiles menu-tiles' }, wideTile('כל המשתמשים', knocked() ? 'מישהו ניסה להיכנס ממכשיר אחר' : 'מי באיזו גרסה, ומי ניסה להיכנס ממכשיר אחר', 'team', openUsers, knocked() ? 'knock' : ''))) : '',
+      d && !DEMO ? part('לראות מה אחרים רואים', h('div', { class: 'tiles menu-tiles' }, wideTile('קוד ניסיון', 'ליומית שנייה: בתור עובד, ראש צוות או מנהל', 'phone', openTrial))) : '',
       part('יש תקלה?', h('div', { class: 'tiles menu-tiles' }, messages, d ? wideTile(d.stopped ? 'האפליקציה סגורה עכשיו' : 'סגירת האפליקציה', d.stopped ? 'לפתוח לכולם, או לשנות לאיזו גרסה חוזרים' : 'לתקלה גדולה. אפשר לתת לעובדים גרסה קודמת', 'phone', openClose, d.stopped ? 'main' : 'stop') : null)),
       d ? part('גרסאות', h('section', { class: 'card glass' }, menuRow('מעבר בין גרסאות', `אצלך גרסה ${VERSION}${NEXT ? ', החדשה' : ''}. לעבור לחדשה או לחזור`, openVersions))) : '',
       part('עוד', h('section', { class: 'card glass small-rows' },
@@ -877,6 +886,45 @@ function openManage() {
   };
   const win = sheet(T.data.dev ? 'כניסת המתכנת' : 'ניהול', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
   win.layer.shown = fill; fill();
+}
+/* The test user, for a second icon of יומית. The server keeps it apart from the people, shows it what the chosen rank sees, and refuses every change. */
+function openTrial() {
+  const box = h('div', {}), link = `${baseLink()}try/`; let d = null, role = 'worker', group = '', busy = false;
+  const groups = () => T.data?.groups || [];
+  const load = async () => {
+    const r = await call('trial', { p_token: teamToken() }); if (!win.el.isConnected) return;
+    if (r.error) { box.replaceChildren(h('p', { class: 'error' }, why(r.error)), h('button', { class: 'btn', onclick: load }, 'לנסות שוב')); return; }
+    take(r); fill();
+  };
+  const take = (r) => { d = r; if (r.role) role = r.role; group = groups().some((g) => g.id === r.group) ? r.group : group || groups()[0]?.id || ''; };
+  const send = async (what, done) => {
+    if (busy) return; busy = true;
+    const r = await call('trial', { p_token: teamToken(), p_do: what, ...(what === 'code' || what === 'role' ? { p_role: role, p_group: role === 'leader' ? group || null : null } : {}) }); busy = false;
+    if (!win.el.isConnected) return;
+    if (r.error) { toast(why(r.error)); if (d.role) role = d.role; fill(); return; }
+    take(r); fill(); if (done) toast(done); if (r.code) showTrial(r.code, link);
+  };
+  /* With a code, a press changes the rank at once. Without one, it only chooses for the code that will be made. */
+  const choose = (k, g = group) => { if (busy) return; role = k; group = g; fill(); if (d.on && (k !== 'leader' || group)) send('role', `עכשיו: ${RANK[k]}. היומית השנייה תתעדכן תוך חצי דקה`); };
+  const fill = () => {
+    const pick = h('select', { id: 'tr-group', onchange: () => choose('leader', pick.value) }, groups().map((g) => h('option', { value: g.id }, g.name))); pick.value = group;
+    box.replaceChildren(h('section', { class: 'card glass' }, h('h2', {}, 'מה לראות'), h('div', { class: 'chips' }, ['worker', 'leader', 'manager'].map((k) => h('button', { 'aria-pressed': String(role === k), onclick: () => choose(k) }, RANK[k]))),
+      role !== 'leader' ? null : groups().length ? h('div', {}, h('label', { for: 'tr-group' }, 'הקבוצה שראש הצוות רואה'), pick) : h('p', {}, 'עוד אין קבוצות, אז אין מה לראות בתור ראש צוות. יוצרים קבוצה ב"עובדים".')),
+      h('section', { class: 'card glass' }, h('h2', {}, d.on ? 'יש קוד פעיל' : 'אין עכשיו קוד'), d.on ? h('p', {}, d.phone ? `מחובר ב: ${d.phone}` : 'עוד לא נכנסו איתו.') : null,
+        d.on ? menuRow('קוד חדש', 'אם שכחת את הקוד. הישן יפסיק לעבוד', async () => { if (await ask('ליצור קוד ניסיון חדש?', 'הקוד הישן יפסיק לעבוד, והיומית השנייה תתנתק.', 'כן, ליצור')) send('code'); })
+          : h('button', { class: 'btn primary', disabled: role === 'leader' && !group, onclick: () => send('code') }, 'יצירת קוד ניסיון', why1('מוצג פעם אחת בלבד')),
+        d.on ? menuRow('שחרור מכשיר', d.phone ? 'כדי להיכנס עם אותו קוד ממקום אחר' : 'אין מכשיר מחובר', () => send('release', 'המכשיר שוחרר'), '', !d.phone) : null,
+        d.on ? menuRow('ביטול הקוד', 'היומית השנייה תתנתק. שום דבר אחר לא משתנה', async () => { if (await ask('לבטל את קוד הניסיון?', 'היומית השנייה תתנתק. אפשר ליצור קוד חדש מתי שרוצים.', 'כן, לבטל', true)) send('off', 'הקוד בוטל'); }, 'danger') : null),
+      h('section', { class: 'card glass' }, h('h2', {}, 'איך מוסיפים את היומית השנייה'), h('p', {}, 'פותחים את הקישור הזה בספארי, לוחצים על שיתוף ואז "הוסף למסך הבית". נכנסים מהאייקון החדש עם קוד הניסיון.'), h('button', { class: 'btn', onclick: () => copyText(link, 'הקישור הועתק') }, 'העתקת הקישור')),
+      h('p', {}, 'משתמש הניסיון לא מופיע אצל אף אחד, ולא יכול לשנות כלום. בתור מנהל רואים בו את השכר של כולם ואת קודי העובדים, אז אל תעביר את הקוד לאף אחד.'));
+  };
+  const win = sheet('קוד ניסיון', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  box.append(h('p', {}, 'טוען...')); load();
+}
+/* Shown once. The server keeps it only locked, and the phone does not keep it at all. */
+function showTrial(code, link) {
+  const win = sheet('קוד הניסיון שלך', h('div', {}, h('div', { class: 'check' }, h('p', { class: 'code', dir: 'ltr' }, niceCode(code)), h('p', {}, 'כתוב אותו אצלך עכשיו. אחרי שתסגור אי אפשר לראות אותו שוב, רק ליצור חדש. את השם במסך הכניסה לא חייבים למלא.')),
+    h('button', { class: 'btn primary', onclick: () => copyText(niceCode(code), 'הקוד הועתק') }, 'העתקת הקוד'), h('button', { class: 'btn', onclick: () => copyText(link, 'הקישור הועתק') }, 'העתקת הקישור ליומית השנייה'), h('button', { class: 'btn plain', onclick: () => win.close() }, 'כתבתי, אפשר לסגור')));
 }
 function openPeopleMenu() {
   const box = h('div', {});

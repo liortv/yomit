@@ -89,7 +89,7 @@ async function attack(devCode, managerCode) {
     const cols = (await db.query("select table_name t, column_name c, privilege_type p from information_schema.role_column_grants where table_schema = 'yomit' and grantee in ('anon', 'authenticated', 'PUBLIC') and table_name in ('people', 'groups', 'picks', 'devices') order by 1, 2")).rows.map((x) => `${x.t}.${x.c} ${x.p}`).join();
     ok('of people, groups and choices only harmless columns can be read, and never the mark of a code', cols === 'devices.label SELECT,devices.person_id SELECT,devices.status SELECT,groups.id SELECT,groups.leader_id SELECT,groups.name SELECT,groups.see_hours SELECT,groups.see_shifts SELECT,groups.see_wages SELECT,people.active SELECT,people.id SELECT,people.name SELECT,people.role SELECT,picks.gone_at SELECT,picks.person_id SELECT,picks.shift_id SELECT', cols);
     const given = (await db.query("select table_name t, privilege_type p from information_schema.role_table_grants where table_schema = 'yomit' and grantee in ('anon', 'authenticated', 'PUBLIC') order by 1, 2")).rows.map((x) => `${x.t} ${x.p}`).join(); ok('only the tables of hours, wages and tips can be written, and nothing can be deleted', given === 'codes SELECT,hours INSERT,hours SELECT,hours UPDATE,members SELECT,shifts SELECT,tips INSERT,tips SELECT,tips UPDATE,wages INSERT,wages SELECT,wages UPDATE', given);
-    const fns = (await db.query("select p.proname f from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'yomit' and has_function_privilege('anon', p.oid, 'execute') order by 1")).rows.map((x) => x.f).join(); ok('and only the small helpers', fns === 'err,is_boss,me,my_people,my_role,my_viewers,no,shape,stopped,tidy,week_of,week_shown', fns);
+    const fns = (await db.query("select p.proname f from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'yomit' and has_function_privilege('anon', p.oid, 'execute') order by 1")).rows.map((x) => x.f).join(); ok('and only the small helpers', fns === 'err,is_boss,me,my_people,my_role,my_viewers,no,sees_boss,shape,stopped,tidy,trial_group,trial_rows,week_of,week_shown', fns);
   }
   r = await wage(boss); ok('after all that, no wage or tip has changed', r.rows.find((x) => x.name === 'Dana').rate === 7777 && r.rows.find((x) => x.name === 'Dana').tip === 12345 && r.rows.find((x) => x.name === 'Yossi').rate === 5000 && r.rows.length === 3, r);
   r = await give(boss, [row('b', idB, 'Yossi', { rate: 5500 })]); ok('a new wage keeps the shares of the tip', r.ok && (await wage(b)).rows[0].tip === 10000 && (await wage(b)).rows[0].rate === 5500, r);
@@ -256,7 +256,7 @@ async function ranks({ ok, login, see, wage, devCode, boss, idM, D, S2 }) {
 
   /* the dev */
   r = await wage(dev); ok('the dev sees everything the manager sees', r.role === 'dev' && /6111/.test(digits(r)) && /6555/.test(digits(r)) && /6444/.test(digits(r)) && r.tips.length > 0, r);
-  r = await rpc('state', { p_token: dev, p_week: D, p_app: 8 }); ok('and the versions', r.dev.server === 16 && r.dev.stopped === false && r.dev.phones.some((x) => x.app === 8) && r.people.length > 5, r.dev);
+  r = await rpc('state', { p_token: dev, p_week: D, p_app: 8 }); ok('and the versions', r.dev.server === 17 && r.dev.stopped === false && r.dev.phones.some((x) => x.app === 8) && r.people.length > 5, r.dev);
   r = await rpc('manager_set', { p_token: dev, p_person: idDev }); ok('the dev stays the dev', r.error === 'rank', r);
   await group(boss, { p_id: null, p_name: 'Two', p_leader: ID.Shir, p_members: [ID.Noa], p_wages: true });
   r = await rpc('manager_set', { p_token: dev, p_person: ID.Shir, p_code: 'shir1' }); ok('a weak code for a manager is refused', r.error === 'weak' && (await see(boss)).me.role === 'manager', r);
@@ -389,6 +389,71 @@ async function power({ ok, login, see, wage, pick, devCode, managerCode, boss, i
     const n1 = (await of(idW)).knocks.length; await seen(dev, idW, (await of(idW)).until); r = await of(idW); ok('watch: after it was seen nothing is red, and nothing is gone', r.knocks.length === n1 && r.knocks.every((k) => !k.fresh), r);
     ok('watch: the list for the manager has none of this', !/knock|"app"|"seen"/.test(JSON.stringify([await users(boss), await see(boss)])), 0);
     if (window.db) for (const t of [boss, w2, dev]) for (const q of ['select * from yomit.knocks', 'update yomit.knocks set seen_dev = now()', 'delete from yomit.knocks', 'select * from yomit.log', "select yomit.knock(null, 'x')"]) { r = await raw(q, t); ok(`RLS: CAN NOT: ${q}`, typeof r === 'string' && r.startsWith('refused'), r); }
+  }
+  /* Version 17 of the server: the test user of the dev. It sees what a rank sees, nobody sees it, and it changes nothing */
+  {
+    const trial = (t, o = {}) => rpc('trial', { p_token: t, ...o }), sure = (x) => JSON.stringify(x), watch = (t) => rpc('watch', { p_token: t }), team = (t) => rpc('team', { p_token: t, p_week: D });
+    for (const [who, t] of [['the manager', boss], ['a worker', w2], ['a stranger', newToken()], ['no token', null], ['quotes', "' or 1=1 --"]]) for (const o of [{}, { p_do: 'code', p_role: 'manager' }, { p_do: 'off' }]) { r = await trial(t, o); ok(`trial: ${who} CAN NOT use it (${o.p_do || 'look'})`, r.error === 'dev' && Object.keys(r).length === 1, r); }
+    ok('trial: nonsense is refused', (await trial(dev, { p_do: 'x' })).error === 'bad' && (await trial(dev, { p_do: 'code', p_role: 'dev' })).error === 'bad' && (await trial(dev, { p_do: 'code' })).error === 'bad' && (await trial(dev, { p_do: 'code', p_role: 'leader' })).error === 'group', 0);
+    r = await rpc('group_save', { p_token: boss, p_id: g.id, p_name: 'Kitchen', p_leader: idL, p_members: [idW], p_shifts: true, p_hours: true, p_wages: false });
+    await rpc('hours_save', { p_token: boss, p_rows: [{ source: 'tr/w', shift: 'tr', person: idW, name: 'Wendy', place: '', day: D, min: 123, rate: 8123 }], p_tips: [{ shift: 'tr', day: D, place: '', amount: 9191 }], p_remove: [] });
+    const mark1 = crypto.randomUUID(); await rpc('report_add', { p_token: boss, p_id: mark1, p_text: 'for the test user' }); await rpc('report_add', { p_token: dev, p_id: crypto.randomUUID(), p_text: 'new for the manager' });
+    /* Everything that anyone can see, and everything that is kept, before and after. */
+    const eyes = async () => { const strip = (x) => ({ ...x, now: 0, dev: x.dev && { ...x.dev, phones: x.dev.phones.map((p) => p.name).sort() } }); return sure([await users(dev), await users(boss), strip(await see(dev)), strip(await see(boss)), strip(await see(w2)), (await watch(dev)).people.map((p) => p.id).sort(), (await online(dev)).list.map((p) => p.name).sort(), await wage(boss), await wage(dev)]); };
+    const kept = async () => { if (!window.db) return ''; let x = ''; for (const { t } of (await db.query("select tablename t from pg_tables where schemaname = 'yomit' and tablename not in ('trial', 'log', 'tries', 'devices', 'backups', 'alive') order by 1")).rows) x += (await db.query(`select coalesce(string_agg(x::text, ' ' order by x::text), '') t from yomit.${t} x`)).rows[0].t; return x; };
+    for (const t of [dev, boss, w2]) await status(t);
+    const eyes0 = await eyes(), kept0 = await kept(), logs = async () => (window.db ? (await db.query("select count(*)::int n from yomit.log where action <> 'trial'")).rows[0].n : 0), logs0 = await logs();
+    const C = await trial(dev, { p_do: 'code', p_role: 'worker' }); ok('trial: the dev makes a long code', C.ok && C.on && /^[2-9a-z]{12}$/.test(C.code), C);
+    ok('trial: it is shown once', !('code' in await trial(dev)), 0);
+    const x1 = newToken(); r = await login('', C.code, x1); ok('trial: the code enters, on the regular screen', r.status === 'ok' && r.role === 'worker' && r.trial === true, r);
+    ok('trial: THE DEV IS STILL CONNECTED, both together', (await see(dev)).me.role === 'dev' && (await see(x1)).me.role === 'worker' && (await status(dev)).in && (await status(x1)).in, 0);
+    r = await login('anything', C.code, newToken()); ok('trial: its code too is for one phone', r.error === 'busy' && (await see(x1)).status === 'ok', r);
+    r = await login('', C.code, dev); ok('trial: the phone of the dev can not turn into it by mistake', r.error === 'busy' || r.error === 'again', r); ok('trial: and stays the dev', (await see(dev)).me.role === 'dev', 0);
+    const nobody = '00000000-0000-0000-0000-000000000000', sh = (await see(boss)).shifts[0]?.id || nobody;
+    const deeds = { pick: { p_shift: sh }, unpick: { p_shift: sh }, assign: { p_shift: sh, p_person: idW, p_on: false }, move: { p_from: sh, p_to: nobody, p_person: idW }, shift_save: { p_id: null, p_day: D, p_starts: '08:00', p_ends: '09:00', p_title: 'x', p_need: 1 }, shift_remove: { p_id: sh }, week: { p_week: D, p_state: 'draft' }, week_copy: { p_from: D, p_to: D },
+      person_add: { p_name: 'X' }, person_name: { p_person: idW, p_name: 'X' }, person_code: { p_person: idW }, person_remove: { p_person: idW }, release: { p_person: idW }, group_save: { p_id: g.id, p_name: 'X', p_leader: null, p_members: [], p_shifts: true, p_hours: true, p_wages: true }, group_remove: { p_id: g.id }, place_save: { p_id: null, p_name: 'X', p_note: '', p_gone: false }, restore: { p_backup: 1 },
+      hours_save: { p_rows: [{ source: 'tr/w', shift: 'tr', person: idW, name: 'W', place: '', day: D, min: 1, rate: 1 }], p_tips: [], p_remove: ['tr/w'] }, tip_split: { p_shift: 'tr', p_parts: {} }, report_add: { p_id: crypto.randomUUID(), p_text: 'x' }, report_state: { p_id: mark1, p_state: 'done' }, reports_seen: {}, back: { p_version: 16 },
+      manager_set: { p_person: idW, p_code: 'abcdef123456' }, power: { p_stop: true }, watch: {}, watch_seen: { p_person: idW, p_until: '2099-01-01' }, online: {}, trial: { p_do: 'role', p_role: 'manager' } };
+    const tryAll = async (as) => {
+      for (const [fn, args] of Object.entries(deeds)) { r = await rpc(fn, { p_token: x1, ...args }); ok(`trial as ${as} CAN NOT use ${fn}`, r.error === 'trial' && Object.keys(r).length === 1, r); }
+      if (window.db) {
+        for (const q of ['update yomit.hours set minutes = 1', 'update yomit.wages set rate = 1', 'update yomit.tips set amount = 1']) { r = await raw(q, x1); ok(`RLS, trial as ${as}: nothing changes with ${q}`, r === 0 || typeof r === 'string', r); }
+        for (const q of [`insert into yomit.hours (source, shift, person_id, day, minutes) values ('q/q', 'q', '${idW}', '${D}', 60)`, `insert into yomit.tips values ('q', '${D}', '', 5)`, 'delete from yomit.hours', 'select * from yomit.trial', "update yomit.trial set role = 'manager'", "update yomit.people set role = 'dev'"]) { r = await raw(q, x1); ok(`RLS, trial as ${as} CAN NOT: ${q.slice(0, 50)}`, typeof r === 'string', r); }
+      }
+      ok(`trial as ${as}: everything that is kept is the same`, await kept() === kept0, 0); ok(`trial as ${as}: nobody sees it anywhere`, await eyes() === eyes0, 0); ok(`trial as ${as}: nor in the log`, await logs() === logs0, [logs0, await logs()]);
+    };
+    r = await see(x1); ok('trial as a worker: the schedule, without the lists of the manager', !r.people && !r.groups && !r.dev && r.me.trial && sure(r.shifts.map((s) => s.id)) === sure((await see(w2)).shifts.map((s) => s.id)), r);
+    r = await wage(x1, '2026-11-01'); ok('trial as a worker: only made-up hours', r.role === 'worker' && r.rows.length > 5 && r.rows.every((x) => x.mine && x.person === null && x.rate === 4500) && !r.tips.length, r);
+    r = await wage(x1); ok('trial as a worker: no wage of a real person', !/8123|9191|Wendy/.test(digits(r)), r); r = await team(x1); ok('trial as a worker: no group', !r.groups.length && !r.shifts.length, r);
+    for (const fn of ['users', 'places', 'backups']) { r = await rpc(fn, { p_token: x1 }); ok(`trial as a worker CAN NOT see ${fn}`, r.error === 'trial', r); } r = await rpc('reports', { p_token: x1 }); ok('trial as a worker: no messages of others', !r.all && !r.can && !r.list.length, r);
+    if (window.db) for (const q of ['hours', 'wages', 'tips', 'codes']) { r = await raw(`select * from yomit.${q}`, x1); ok(`RLS, trial as a worker: no rows of ${q}`, r === 0, r); }
+    await tryAll('a worker');
+    r = await trial(dev, { p_do: 'role', p_role: 'leader', p_group: g.id }); ok('trial: the dev changes the rank, and the phone stays connected', r.ok && !r.code && (await see(x1)).me.role === 'leader', r);
+    r = await team(x1); ok('trial as a leader: the chosen group and only it', r.groups.length === 1 && r.groups[0].name === 'Kitchen' && r.groups[0].members.map((m) => m.name).join() === 'Wendy', r);
+    r = await wage(x1); const wen = r.rows.filter((x) => !x.mine); ok('trial as a leader: hours without wages, as the manager allowed', wen.length === 1 && wen[0].person === idW && wen[0].min === 123 && wen[0].rate === null && wen[0].tip === null && !r.tips.length && !/8123|9191/.test(digits(r)), r);
+    await tryAll('a leader');
+    r = await trial(dev, { p_do: 'role', p_role: 'manager' }); ok('trial: and to a manager', r.ok && (await see(x1)).me.role === 'manager', r);
+    const own = (x) => sure(x).replace(/"mine": ?(true|false)/g, ''); ok('trial as a manager: the same users as the real manager', own(await users(x1)) === own(await users(boss)), 0);
+    r = await users(x1); ok('trial as a manager: still one manager, the real one, and no code or phone above', r.count.manager === 1 && r.people.find((p) => p.role === 'manager').id === idM && r.people.filter((p) => ['dev', 'manager'].includes(p.role)).every((p) => p.code === null) && r.people.find((p) => p.role === 'dev').phone === null, r);
+    ok('trial as a manager: the same hours and tips', own(await wage(x1)) === own(await wage(boss)), 0); ok('trial as a manager: the same schedule', own((await see(x1)).shifts) === own((await see(boss)).shifts) && !(await see(x1)).dev, 0);
+    for (const fn of ['places', 'backups', 'reports']) ok(`trial as a manager: the same ${fn}`, own(await rpc(fn, { p_token: x1 })) === own(await rpc(fn, { p_token: boss })), 0);
+    r = await status(x1); ok('trial as a manager: hears of new messages, and not of tries to enter', r.news >= 1 && !('knocks' in r), r);
+    await tryAll('a manager');
+    await rpc('power', { p_token: dev, p_stop: true, p_back: 16 }); r = await status(x1); ok('trial: stopped like everyone', (await see(x1)).error === 'stopped' && r.stopped && !r.open && (await login('', C.code, newToken())).error === 'stopped' && (await rpc('back', { p_token: x1, p_version: 16 })).error === 'stopped', r); await rpc('power', { p_token: dev, p_stop: false }); ok('trial: and back after it', (await see(x1)).status === 'ok', 0);
+    if (window.db) { let all = ''; for (const { t } of (await db.query("select tablename t from pg_tables where schemaname = 'yomit'")).rows) all += (await db.query(`select coalesce(string_agg(x::text, ' '), '') t from yomit.${t} x`)).rows[0].t; ok('trial: its code and its token are nowhere in the database', !all.includes(C.code) && !all.includes(x1), 0); }
+    await rpc('logout', { p_token: x1 }); ok('trial: leaving does not throw the dev out', (await see(x1)).error === 'out' && (await see(dev)).status === 'ok', 0);
+    const x2 = newToken(); await login('', C.code, x2); await trial(dev, { p_do: 'release' }); ok('trial: the dev releases its phone', (await see(x2)).error === 'out' && (await see(dev)).status === 'ok', 0);
+    const x3 = newToken(); r = await login('', C.code, x3); ok('trial: and the same code enters again', r.status === 'ok', r);
+    await rpc('logout', { p_token: dev }); ok('trial: the dev leaves, and the test user stays', (await see(x3)).status === 'ok', 0); r = await login('', 'myowncode8642', dev = newToken()); ok('trial: and the dev comes back while it is connected', r.role === 'dev' && (await see(x3)).status === 'ok', r);
+    await trial(dev, { p_do: 'off' }); r = await login('', C.code, newToken(), '6.6.6.6'); ok('trial: after cancelling, the phone and the code stop', (await see(x3)).error === 'out' && r.error === 'wrong', r);
+    /* messages that were handled never push out one that still waits */
+    if (window.db) {
+      await db.query("insert into yomit.reports (id, person_id, at, body, state, seen_dev, seen_manager) select gen_random_uuid(), $1, now() + interval '1 minute', 'done ' || n, 'done', true, true from generate_series(1, 320) n", [idM]);
+      r = await rpc('reports', { p_token: dev }); ok('messages: 320 that were handled do not hide the one that waits', r.list.some((x) => x.id === mark1 && x.state === 'new') && r.list.filter((x) => x.state === 'done').length === 300, r.list.length);
+      const news = (await status(dev)).news; await rpc('report_state', { p_token: dev, p_id: mark1, p_state: 'done' }); ok('messages: a handled one is not new any more, and is still there', (await status(dev)).news === news - 1 && (await db.query('select state from yomit.reports where id = $1', [mark1])).rows[0].state === 'done', news);
+      await db.query("delete from yomit.reports where body like 'done %'"); await rpc('reports_seen', { p_token: dev }); await rpc('reports_seen', { p_token: boss });
+    }
+    await rpc('hours_save', { p_token: boss, p_rows: [], p_tips: [{ shift: 'tr', day: D, place: '', amount: 0 }], p_remove: ['tr/w'] });
   }
   /* Version 15: places, messages about problems, and an older version while the app is stopped */
   {

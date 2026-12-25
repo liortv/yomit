@@ -5,6 +5,9 @@
    nothing is read from the phone's storage, nothing is written to it, and nothing is sent anywhere:
    read() and write() use FAKE, the hours are never opened, and fetch is switched off. */
 const DEMO = location.hash === '#demo';
+/* The folder try/ is the second icon of the dev, for the test user. It is the same app, but everything it keeps on the phone has other names,
+   so it never reads or changes what the regular icon keeps, even if the phone gives both icons the same storage. */
+const TRY = /\/try\/(index\.html)?$/.test(location.pathname), keyOf = (key) => (TRY ? key.replace(/^yomit\./, 'yomit.try.') : key);
 const FAKE = new Map();
 const B = { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], places: [], reports: [], knocks: [], back: null, mine: {}, stopped: false, on: true, sneak: false, tools: false, news: [], n: 0, last: {}, gone: false, timer: 0 };
 let realFetch = window.fetch.bind(window);
@@ -359,7 +362,7 @@ function leaveDemo() {
 }
 /* Only the phone of the dev may open this, and the real server is the one that says so. This is the one question that leaves the phone. */
 async function demoAllowed() {
-  let token = null; try { token = localStorage.getItem(KEY_TEAM); } catch { /* then there is none */ }
+  let token = null; try { token = localStorage.getItem(keyOf(KEY_TEAM)); } catch { /* then there is none */ }
   if (!/^[0-9a-f]{64}$/.test(token || '')) return 'no';
   try {
     const r = await realFetch(`${SERVER.url}/rest/v1/rpc/yomit_state`, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: { apikey: SERVER.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_token: token, p_app: VERSION }), signal: AbortSignal.timeout?.(12000) });

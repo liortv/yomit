@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 18;
+const VERSION = 19;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -115,13 +115,13 @@ let state = blank(), fresh = false;
 let known = null; /* the text that this window last read or wrote */
 const parsed = (text) => { try { return clean(JSON.parse(text)); } catch { return null; } };
 const isEmpty = (d) => !d || (!d.shifts.length && !d.workers.length && !d.places.length);
-const read = (key) => { if (DEMO) return FAKE.get(key) ?? null; try { return localStorage.getItem(key); } catch { return null; } };
+const read = (key) => { if (DEMO) return FAKE.get(key) ?? null; try { return localStorage.getItem(keyOf(key)); } catch { return null; } };
 
 /* The second place. */
 async function copies(mode, work) {
   if (DEMO) throw new Error('demo');
   const db = await new Promise((ok, no) => {
-    const r = indexedDB.open('yomit', 1);
+    const r = indexedDB.open(TRY ? 'yomit.try' : 'yomit', 1);
     r.onupgradeneeded = () => r.result.createObjectStore('copies');
     r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); r.onblocked = () => no(new Error('blocked'));
     setTimeout(() => no(new Error('slow')), 4000);
@@ -181,15 +181,15 @@ function merge(base, mine, theirs) {
 function save(replace) {
   if (DEMO) return false;
   try {
-    const now = localStorage.getItem(KEY);
+    const now = localStorage.getItem(keyOf(KEY));
     if (!replace && now !== null && now !== known) { const theirs = parsed(now); if (theirs) state = merge(parsed(known), state, theirs); }
     const text = JSON.stringify(state);
-    localStorage.setItem(KEY, text); known = text; fresh = false;
+    localStorage.setItem(keyOf(KEY), text); known = text; fresh = false;
     mirror();
     return true;
   } catch { toast('לא הצלחתי לשמור בטלפון. עשה גיבוי לקובץ עכשיו.'); return false; }
 }
-const write = (key, value) => { if (DEMO) { if (value === null) FAKE.delete(key); else FAKE.set(key, value); return true; } try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); return true; } catch { return false; } };
+const write = (key, value) => { if (DEMO) { if (value === null) FAKE.delete(key); else FAKE.set(key, value); return true; } try { if (value === null) localStorage.removeItem(keyOf(key)); else localStorage.setItem(keyOf(key), value); return true; } catch { return false; } };
 
 const worker = (id) => state.workers.find((w) => w.id === id);
 const place = (id) => state.places.find((p) => p.id === id);
@@ -402,7 +402,7 @@ function openGuide(kind = phone, preview = false) {
   const win = sheet('יומית במסך הבית', box), forTeam = teamShell || tab === 'sidur', link = forTeam ? teamLink() : null;
   const seen = () => { write(KEY_GUIDE, '1'); write(KEY_LATER, String(Date.now())); };
   const copyLink = async () => {
-    try { await navigator.clipboard.writeText(baseLink() + (forTeam ? linkOf(link) : linkCode ? `#k=${linkCode}` : '')); toast('הקישור הועתק'); } catch { toast('ההעתקה לא הצליחה. פתח שוב את הקישור שקיבלת.'); }
+    try { await navigator.clipboard.writeText(hereLink() + (forTeam ? linkOf(link) : linkCode ? `#k=${linkCode}` : '')); toast('הקישור הועתק'); } catch { toast('ההעתקה לא הצליחה. פתח שוב את הקישור שקיבלת.'); }
   };
   guideDraw = () => {
     const own = state.shifts.some((s) => !/^s\d+$/.test(s.id)), last = h('button', { class: 'btn', onclick: () => { seen(); win.close(); } }, 'אחר כך');
@@ -777,7 +777,7 @@ async function undoRestore() {
   try { data = clean(JSON.parse(read(KEY_OLD))); } catch { /* handled below */ }
   if (!data || !await ask('לחזור למה שהיה?', `יחזרו ${data.shifts.length} המשמרות שהיו לפני השחזור.`, 'כן, לחזור')) return;
   const now = JSON.stringify(state); state = data; save(true);
-  try { localStorage.setItem(KEY_OLD, now); } catch { /* fine */ }
+  try { localStorage.setItem(keyOf(KEY_OLD), now); } catch { /* fine */ }
   draw(true); toast('חזרנו למה שהיה');
 }
 
@@ -959,7 +959,7 @@ document.addEventListener('pointerdown', (e) => {
 }, { passive: true });
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); if (NEXT) return; installEvent = e; write(KEY_INSTALLED, null); guideDraw?.(); if ((ready || teamShell) && ['more', 'home', 'sidur'].includes(tab) && !document.querySelector('dialog[open]') && !document.activeElement?.matches('input')) draw(true); });
 window.addEventListener('appinstalled', () => { installEvent = null; write(KEY_INSTALLED, '1'); toast('האפליקציה הותקנה. היא במסך הבית.'); if (ready || teamShell) draw(true); });
-window.addEventListener('storage', (e) => { if (e.key === KEY && ready && !document.querySelector('dialog[open]')) { load(); draw(true); } });
+window.addEventListener('storage', (e) => { if (e.key === keyOf(KEY) && ready && !document.querySelector('dialog[open]')) { load(); draw(true); } });
 
 /* Coming back to the app: a new day needs a new summary, and there may be a new version. */
 let away = 0, worker2 = null, renew = false;

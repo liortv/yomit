@@ -1,0 +1,20 @@
+{
+  "id": "./",
+  "name": "יומית ניסיון",
+  "short_name": "יומית ניסיון",
+  "description": "חישוב שעות עבודה, שכר וטיפים",
+  "lang": "he",
+  "dir": "rtl",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0A211D",
+  "theme_color": "#0A211D",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-android-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "icon-android-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -17,6 +17,7 @@
 -- 7. The dev can stop the app. Then the server answers nobody else, whatever their phone shows.
 -- 8. The dev has a test user, to see what each rank sees. It is not in the table of people, so it is in no list, count, schedule or wage.
 --    Only the functions that show things know it (yomit.trial_of). Every function and policy that changes something does not, and refuses it.
+--    One thing it may write: a message about a problem. That goes to a table of its own (yomit.trial_reports), which only the dev and the test user get.
 -- There are no codes or passwords in this file. The codes are made when it runs.
 --
 -- ננעלת בחוץ? מוחקים הכול מהחלון, מדביקים רק שורה אחת ולוחצים Run. שום דבר לא נמחק, וזה עובד גם כשהאפליקציה עצורה:
@@ -156,6 +157,17 @@ create table if not exists yomit.reports (
   seen_manager boolean not null default false
 );
 create index if not exists reports_person on yomit.reports (person_id, at);
+-- What the test user of the dev wrote. It is a table of its own, so nothing that answers the manager, a leader or a worker can count it or show it.
+create table if not exists yomit.trial_reports (
+  id uuid primary key,
+  role text not null, -- the rank that the test user had when it wrote
+  at timestamptz not null default now(),
+  app int,
+  body text not null check (char_length(body) between 1 and 1000),
+  state text not null default 'new' check (state in ('new', 'doing', 'done')),
+  state_at timestamptz,
+  seen_dev boolean not null default false
+);
 
 
 create table if not exists yomit.weeks (
@@ -314,6 +326,7 @@ create or replace function yomit.snapshot() returns jsonb language sql stable se
     'members', coalesce((select jsonb_agg(to_jsonb(x)) from yomit.members x), '[]'),
     'places', coalesce((select jsonb_agg(to_jsonb(x)) from yomit.places x), '[]'),
     'reports', coalesce((select jsonb_agg(to_jsonb(x)) from yomit.reports x), '[]'),
+    'trial_reports', coalesce((select jsonb_agg(to_jsonb(x)) from yomit.trial_reports x), '[]'),
     'knocks', coalesce((select jsonb_agg(to_jsonb(x)) from yomit.knocks x), '[]'),
     'people', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'role', p.role, 'active', p.active)) from yomit.people p), '[]'))
 $$;
@@ -350,6 +363,9 @@ create or replace function yomit.err(t text) returns jsonb language sql immutabl
 -- Is this the phone of the test user. Only for showing. yomit.who() never answers it, so whatever asks who() before a change refuses.
 create or replace function yomit.trial_of(p_token text, p_role text default null) returns yomit.trial language sql stable set search_path = '' as
 $$ select t.* from yomit.trial t where t.token_hash = yomit.mark(p_token) and t.code_lock is not null and not yomit.stopped() and (p_role is null or t.role = p_role) $$;
+-- The same, also while the app is stopped. Only for messages about problems, which everyone may write then.
+create or replace function yomit.tester(p_token text) returns yomit.trial language sql stable set search_path = '' as
+$$ select t.* from yomit.trial t where t.token_hash = yomit.mark(p_token) and t.code_lock is not null $$;
 -- The answer to whoever may not do this. While the app is stopped, that is the reason, and the test user is told that nothing was saved.
 drop function if exists yomit.no(text); -- the one from before version 17
 create or replace function yomit.no(t text, p_token text default null) returns jsonb language sql stable security definer set search_path = '' as
@@ -431,7 +447,7 @@ end $$;
 -- The number of a person, only if someone else has the same name now.
 create or replace function yomit.twin(p_id uuid) returns int language sql stable security definer set search_path = '' as
 $$ select p.num from yomit.people p where p.id = p_id and p.active and exists (select from yomit.people o where o.active and o.id <> p.id and yomit.plain(o.name) = yomit.plain(p.name)) $$;
-create or replace function yomit.version() returns int language sql immutable set search_path = '' as $$ select 19 $$;
+create or replace function yomit.version() returns int language sql immutable set search_path = '' as $$ select 20 $$;
 drop function if exists public.yomit_state(text, date); -- the one from before version 8
 create or replace function public.yomit_state(p_token text, p_week date default null, p_app int default null) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
@@ -495,7 +511,7 @@ begin
     o := yomit.owner_of(p_token);
     if o.id is not null then v_out := v_out || jsonb_build_object('back', (select back from yomit.power where id = 1)); end if;
   end if;
-  if v.role = 'dev' then v_out := v_out || jsonb_build_object('news', (select count(*) from yomit.reports where not seen_dev and state <> 'done'),
+  if v.role = 'dev' then v_out := v_out || jsonb_build_object('news', (select count(*) from yomit.reports where not seen_dev and state <> 'done') + (select count(*) from yomit.trial_reports where not seen_dev and state <> 'done'),
     'knocks', (select count(distinct k.person_id) from yomit.knocks k join yomit.people p on p.id = k.person_id where p.active and k.seen_dev is null));
   elsif v.role = 'manager' or tr.role = 'manager' then v_out := v_out || jsonb_build_object('news', (select count(*) from yomit.reports where not seen_manager and state <> 'done')); end if;
   return v_out;
@@ -514,12 +530,22 @@ end $$;
 
 -- ---------- messages about problems ----------
 -- p_id is made by the phone, so a message whose answer got lost is not written twice.
+-- What the test user writes is kept apart, and only the dev hears of it.
 create or replace function public.yomit_report_add(p_token text, p_id uuid, p_text text, p_app int default null) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
-declare v yomit.people := yomit.owner_of(p_token); v_text text := btrim(regexp_replace(left(coalesce(p_text, ''), 1000), '[\x01-\x09\x0b-\x1f\x7f]', ' ', 'g'), E' \n');
+declare v yomit.people := yomit.owner_of(p_token); tr yomit.trial; v_text text := btrim(regexp_replace(left(coalesce(p_text, ''), 1000), '[\x01-\x09\x0b-\x1f\x7f]', ' ', 'g'), E' \n');
 begin
-  if v.id is null then return yomit.no('out', p_token); end if;
+  if v.id is null then tr := yomit.tester(p_token); end if;
+  if v.id is null and tr.id is null then return yomit.no('out', p_token); end if;
   if p_id is null or v_text = '' then return yomit.err('bad'); end if;
+  if v.id is null then
+    perform 1 from yomit.trial where id = tr.id for update;
+    if exists (select from yomit.trial_reports where id = p_id) then return jsonb_build_object('ok', true); end if;
+    if exists (select from yomit.reports where id = p_id) then return yomit.err('bad'); end if;
+    if (select count(*) from yomit.trial_reports where at > now() - interval '1 hour') >= 10 then return yomit.err('much'); end if;
+    insert into yomit.trial_reports (id, role, app, body) values (p_id, tr.role, case when p_app between 1 and 999 then p_app end, v_text);
+    return jsonb_build_object('ok', true);
+  end if;
   perform 1 from yomit.people where id = v.id for update;
   if exists (select from yomit.reports where id = p_id) then return case when exists (select from yomit.reports where id = p_id and person_id = v.id) then jsonb_build_object('ok', true) else yomit.err('bad') end; end if;
   if (select count(*) from yomit.reports where person_id = v.id and at > now() - interval '1 hour') >= 10 then return yomit.err('much'); end if;
@@ -528,21 +554,25 @@ begin
 end $$;
 create or replace function public.yomit_reports(p_token text) returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
-declare v yomit.people := yomit.owner_of(p_token); tr yomit.trial := yomit.trial_of(p_token); v_role text := coalesce(v.role, tr.role); boss boolean := v_role in ('dev', 'manager');
+declare v yomit.people := yomit.owner_of(p_token); tr yomit.trial := yomit.tester(p_token); v_role text := coalesce(v.role, tr.role); boss boolean := v_role in ('dev', 'manager'); v_tests boolean := v.role = 'dev' or (v.id is null and tr.id is not null);
 begin
   if v_role is null then return yomit.no('out', p_token); end if;
   return jsonb_build_object('ok', true, 'all', boss, 'can', v_role = 'dev', 'list', coalesce((select jsonb_agg(to_jsonb(q) - 'k' - 'nth' order by q.k desc, q.id) from (
     select r.id, r.at k, to_char(r.at at time zone 'Asia/Jerusalem', 'YYYY-MM-DD"T"HH24:MI') at, r.app, r.body text, r.state, coalesce(r.person_id = v.id, false) mine, case when boss then p.name end name, case when boss then p.role end role,
-      case v_role when 'dev' then not r.seen_dev when 'manager' then not r.seen_manager else false end fresh,
+      case v_role when 'dev' then not r.seen_dev when 'manager' then not r.seen_manager else false end fresh, false trial,
       row_number() over (partition by r.state = 'done' order by r.at desc) nth -- the ones that are done never push out one that still waits
-    from yomit.reports r join yomit.people p on p.id = r.person_id where boss or r.person_id = v.id) q where q.nth <= 300), '[]'));
+    from yomit.reports r join yomit.people p on p.id = r.person_id where boss or r.person_id = v.id
+    union all -- only the dev and the test user get here
+    select r.id, r.at, to_char(r.at at time zone 'Asia/Jerusalem', 'YYYY-MM-DD"T"HH24:MI'), r.app, r.body, r.state, v.id is null, case when boss then 'בדיקה' end, case when boss then r.role end, v.role is not null and not r.seen_dev, true,
+      row_number() over (partition by r.state = 'done' order by r.at desc)
+    from yomit.trial_reports r where v_tests) q where q.nth <= 300), '[]'));
 end $$;
 create or replace function public.yomit_reports_seen(p_token text) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
 declare v yomit.people := yomit.owner_of(p_token);
 begin
   if v.id is null or v.role not in ('dev', 'manager') then return yomit.no('manager', p_token); end if;
-  if v.role = 'dev' then update yomit.reports set seen_dev = true where not seen_dev; else update yomit.reports set seen_manager = true where not seen_manager; end if;
+  if v.role = 'dev' then update yomit.reports set seen_dev = true where not seen_dev; update yomit.trial_reports set seen_dev = true where not seen_dev; else update yomit.reports set seen_manager = true where not seen_manager; end if;
   return jsonb_build_object('ok', true);
 end $$;
 -- Only the dev repairs, so only the dev says how far it is.
@@ -553,6 +583,7 @@ begin
   if v.id is null then return yomit.no('dev', p_token); end if;
   if p_state is null or p_state not in ('new', 'doing', 'done') then return yomit.err('bad'); end if;
   update yomit.reports set state = p_state, state_at = now() where id = p_id;
+  if not found then update yomit.trial_reports set state = p_state, state_at = now() where id = p_id; end if;
   if not found then return yomit.err('gone'); end if;
   return jsonb_build_object('ok', true);
 end $$;

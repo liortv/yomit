@@ -87,9 +87,9 @@ async function attack(devCode, managerCode) {
     for (const q of ['people', 'devices', 'backups', 'log', 'picks', 'groups', 'weeks', 'alive']) { r = await raw(`select * from yomit.${q}`); ok(`B can not read the table ${q}`, no(r), r); }
     const open = (await db.query("select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'yomit' and c.relkind = 'r' and not c.relrowsecurity")).rows; ok('Row Level Security is on in every table', !open.length, open);
     const cols = (await db.query("select table_name t, column_name c, privilege_type p from information_schema.role_column_grants where table_schema = 'yomit' and grantee in ('anon', 'authenticated', 'PUBLIC') and table_name in ('people', 'groups', 'picks', 'devices') order by 1, 2")).rows.map((x) => `${x.t}.${x.c} ${x.p}`).join();
-    ok('of people, groups and choices only harmless columns can be read, and never the mark of a code', cols === 'devices.label SELECT,devices.person_id SELECT,devices.status SELECT,groups.id SELECT,groups.leader_id SELECT,groups.name SELECT,groups.see_hours SELECT,groups.see_shifts SELECT,groups.see_wages SELECT,people.active SELECT,people.id SELECT,people.name SELECT,people.role SELECT,picks.gone_at SELECT,picks.person_id SELECT,picks.shift_id SELECT', cols);
+    ok('of people, groups and choices only harmless columns can be read, and never the mark of a code', cols === 'devices.label SELECT,devices.person_id SELECT,devices.status SELECT,groups.id SELECT,groups.leader_id SELECT,groups.name SELECT,groups.see_hours SELECT,groups.see_shifts SELECT,groups.see_wages SELECT,people.active SELECT,people.coded SELECT,people.id SELECT,people.name SELECT,people.num SELECT,people.role SELECT,picks.gone_at SELECT,picks.person_id SELECT,picks.shift_id SELECT', cols);
     const given = (await db.query("select table_name t, privilege_type p from information_schema.role_table_grants where table_schema = 'yomit' and grantee in ('anon', 'authenticated', 'PUBLIC') order by 1, 2")).rows.map((x) => `${x.t} ${x.p}`).join(); ok('only the tables of hours, wages and tips can be written, and nothing can be deleted', given === 'codes SELECT,hours INSERT,hours SELECT,hours UPDATE,members SELECT,shifts SELECT,tips INSERT,tips SELECT,tips UPDATE,wages INSERT,wages SELECT,wages UPDATE', given);
-    const fns = (await db.query("select p.proname f from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'yomit' and has_function_privilege('anon', p.oid, 'execute') order by 1")).rows.map((x) => x.f).join(); ok('and only the small helpers', fns === 'err,is_boss,me,my_people,my_role,my_viewers,no,sees_boss,shape,stopped,tidy,trial_group,trial_rows,week_of,week_shown', fns);
+    const fns = (await db.query("select p.proname f from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'yomit' and has_function_privilege('anon', p.oid, 'execute') order by 1")).rows.map((x) => x.f).join(); ok('and only the small helpers', fns === 'err,is_boss,me,my_people,my_role,my_viewers,no,sees_boss,shape,stopped,tidy,trial_group,trial_rows,twin,week_of,week_shown', fns);
   }
   r = await wage(boss); ok('after all that, no wage or tip has changed', r.rows.find((x) => x.name === 'Dana').rate === 7777 && r.rows.find((x) => x.name === 'Dana').tip === 12345 && r.rows.find((x) => x.name === 'Yossi').rate === 5000 && r.rows.length === 3, r);
   r = await give(boss, [row('b', idB, 'Yossi', { rate: 5500 })]); ok('a new wage keeps the shares of the tip', r.ok && (await wage(b)).rows[0].tip === 10000 && (await wage(b)).rows[0].rate === 5500, r);
@@ -256,7 +256,7 @@ async function ranks({ ok, login, see, wage, devCode, boss, idM, D, S2 }) {
 
   /* the dev */
   r = await wage(dev); ok('the dev sees everything the manager sees', r.role === 'dev' && /6111/.test(digits(r)) && /6555/.test(digits(r)) && /6444/.test(digits(r)) && r.tips.length > 0, r);
-  r = await rpc('state', { p_token: dev, p_week: D, p_app: 8 }); ok('and the versions', r.dev.server === 17 && r.dev.stopped === false && r.dev.phones.some((x) => x.app === 8) && r.people.length > 5, r.dev);
+  r = await rpc('state', { p_token: dev, p_week: D, p_app: 8 }); ok('and the versions', r.dev.server === 18 && r.dev.stopped === false && r.dev.phones.some((x) => x.app === 8) && r.people.length > 5, r.dev);
   r = await rpc('manager_set', { p_token: dev, p_person: idDev }); ok('the dev stays the dev', r.error === 'rank', r);
   await group(boss, { p_id: null, p_name: 'Two', p_leader: ID.Shir, p_members: [ID.Noa], p_wages: true });
   r = await rpc('manager_set', { p_token: dev, p_person: ID.Shir, p_code: 'shir1' }); ok('a weak code for a manager is refused', r.error === 'weak' && (await see(boss)).me.role === 'manager', r);
@@ -363,6 +363,42 @@ async function power({ ok, login, see, wage, pick, devCode, managerCode, boss, i
     await db.query("update yomit.devices set here = now() - interval '26 seconds' where here is not null"); ok('online: whoever closed the app is gone from the list, and still connected', (await names()) === '' && (await see(w2)).status === 'ok', 0);
     await status(w2); await rpc('power', { p_token: dev, p_stop: true }); await db.query('update yomit.devices set here = null'); await status(w2); await status(dev); ok('online: while the app is stopped only the dev counts', (await names()) === 'dev', await names()); await rpc('power', { p_token: dev, p_stop: false });
   }
+  /* Version 18 of the server: a worker without a code, two with the same name, and the shifts that were typed from a list */
+  {
+    const add = (t, name, o = {}) => rpc('person_add', { p_token: t, p_name: name, ...o }), listed = async (t = boss) => (await rpc('users', { p_token: t })).people, w17 = newToken(), x17 = newToken(), a17 = newToken(), l17 = newToken(), give = (t, rows, tips = [], remove = []) => rpc('hours_save', { p_token: t, p_rows: rows, p_tips: tips, p_remove: remove });
+    const Q1 = await add(boss, 'Plain'), Q2 = await add(boss, 'Head'); ok('codes: an older app still gets a code at once', /^\d{9}$/.test(Q1.code), Q1); await login('Plain', Q1.code, a17, '17.0.0.9'); await login('Head', Q2.code, l17, '17.0.0.9');
+    const G17 = await rpc('group_save', { p_token: boss, p_id: null, p_name: 'G17', p_leader: Q2.id, p_members: [Q1.id], p_shifts: true, p_hours: true, p_wages: true }); ok('codes: a leader and a worker for the tries', G17.ok && (await see(l17)).me.role === 'leader' && (await see(a17)).me.role === 'worker', G17);
+    const P1 = await add(boss, 'Twin', { p_code: false }); ok('codes: the manager adds a worker, and there is no code yet', P1.ok && P1.id && P1.num > 0 && !('code' in P1), P1);
+    const row1 = async (id) => (await listed()).find((p) => p.id === id); r = await row1(P1.id); ok('codes: the list says that there is none', r.coded === false && r.code === null && r.tag === null, r);
+    for (const c of ['', '0', 'Twin', String(P1.num), P1.id]) { r = await login('Twin', c, newToken(), '17.0.0.1'); ok(`codes: nobody enters without a code (${c.slice(0, 4)})`, r.error === 'wrong', r); }
+    r = await add(boss, ' twin ', { p_code: false }); ok('twins: the same name is refused unless it is said on purpose', r.error === 'name', r);
+    const P2 = await add(boss, 'Twin', { p_code: false, p_same: true }); ok('twins: a second one on purpose', P2.ok && P2.id !== P1.id && P2.num !== P1.num, P2);
+    r = [await row1(P1.id), await row1(P2.id)]; ok('twins: both are shown with their number', r[0].tag === P1.num && r[1].tag === P2.num, r); ok('twins: and only they', (await listed()).filter((p) => p.tag).length === 2, 0);
+    for (const [who, t] of [['a worker', a17], ['a leader', l17], ['a stranger', newToken()], ['no token', null]]) {
+      for (const o of [{}, { p_code: false }, { p_same: true }]) { r = await add(t, 'Me', o); ok(`codes: ${who} CAN NOT add a user`, r.error === 'manager', r); }
+      r = await rpc('person_code', { p_token: t, p_person: P1.id }); ok(`codes: ${who} CAN NOT make a code`, r.error === 'manager' && !r.code, r);
+      r = await rpc('prepared', { p_token: t }); ok(`prepared: ${who} CAN NOT read it`, r.error === 'manager' && !r.list && !r.rows, r);
+    }
+    /* The shifts were written before there was a code. */
+    const h17 = (k, person, rate) => ({ source: `p17/${k}`, shift: 'p17', person, name: 'Twin', place: 'Cafe', day: D, min: 330, rate });
+    await give(boss, [h17('a', P1.id, 4141), h17('b', P2.id, 4343)], [{ shift: 'p17', day: D, place: 'Cafe', amount: 9191 }]);
+    const C1 = await rpc('person_code', { p_token: boss, p_person: P1.id }), C2 = await rpc('person_code', { p_token: boss, p_person: P2.id }); ok('codes: the manager makes one for each', /^\d{9}$/.test(C1.code) && /^\d{9}$/.test(C2.code) && C1.code !== C2.code && (await row1(P1.id)).coded, C1);
+    await login('Twin', C1.code, w17, '17.0.0.2'); await login('Twin', C2.code, x17, '17.0.0.2');
+    r = await wage(w17); ok('twins: the first sees the earlier shift, and ONLY of the first', r.rows.length === 1 && r.rows[0].rate === 4141 && !/4343|9191/.test(digits(r)) && !JSON.stringify(r).includes(P2.id) && !r.tips.length, r);
+    r = await wage(x17); ok('twins: the second sees ONLY of the second', r.rows.length === 1 && r.rows[0].rate === 4343 && !/4141|9191/.test(digits(r)) && !JSON.stringify(r).includes(P1.id), r);
+    const C3 = await rpc('person_code', { p_token: boss, p_person: P1.id }); ok('codes: changing it makes a new one', C3.code && C3.code !== C1.code, C3);
+    ok('codes: the old one stops, and so does the phone that used it', (await login('Twin', C1.code, newToken(), '17.0.0.3')).error === 'wrong' && (await wage(w17)).error === 'out', 0);
+    const again = newToken(); r = await login('Twin', C3.code, again, '17.0.0.3'); ok('codes: the new one opens the same worker with the same shifts', r.status === 'ok' && (await wage(again)).rows[0]?.rate === 4141, r); ok('codes: the other twin was not touched', (await wage(x17)).rows.length === 1, 0);
+    r = await rpc('person_name', { p_token: boss, p_person: P1.id, p_name: 'Plain' }); ok('twins: renaming to a name that is taken is refused', r.error === 'name', r);
+    if (window.db) {
+      await db.query('insert into yomit.prepared (id, data) values ($1, $2)', ['p17', JSON.stringify({ shifts: [{ id: 'p17' }], workers: [], secret: 'only-boss' })]);
+      r = await rpc('prepared', { p_token: boss }); ok('prepared: the manager gets it, with what is on the server', r.list[0].secret === 'only-boss' && r.list[0].id === 'p17' && r.rows.length === 2 && r.tips[0].amount === 9191, r); r = await rpc('prepared', { p_token: dev }); ok('prepared: the dev too', r.list?.length === 1, r);
+      for (const [who, t] of [['a worker', x17], ['a stranger', newToken()]]) { r = await rpc('prepared', { p_token: t }); ok(`prepared: ${who} still CAN NOT`, r.error === 'manager' && !JSON.stringify(r).includes('only-boss'), r); }
+      let shut = false; try { await asAnon('select * from yomit.prepared', [], '1.1.1.1', boss); } catch { shut = true; } ok('RLS: the table prepared is closed to the internet', shut, 0);
+      await db.query("delete from yomit.prepared where id = 'p17'");
+    }
+    await rpc('group_remove', { p_token: boss, p_id: G17.id }); for (const P of [P1, P2, Q1, Q2]) await rpc('person_remove', { p_token: boss, p_person: P.id }); await give(boss, [], [{ shift: 'p17', day: D, place: '', amount: 0 }], ['p17/a', 'p17/b']);
+  }
   /* Version 16: the version of everyone, and who tried to enter from another phone */
   {
     const watch = (t) => rpc('watch', { p_token: t }), of = async (id) => (await watch(dev)).people.find((x) => x.id === id), seen = (t, id, until) => rpc('watch_seen', { p_token: t, p_person: id, p_until: until });
@@ -413,7 +449,7 @@ async function power({ ok, login, see, wage, pick, devCode, managerCode, boss, i
     const deeds = { pick: { p_shift: sh }, unpick: { p_shift: sh }, assign: { p_shift: sh, p_person: idW, p_on: false }, move: { p_from: sh, p_to: nobody, p_person: idW }, shift_save: { p_id: null, p_day: D, p_starts: '08:00', p_ends: '09:00', p_title: 'x', p_need: 1 }, shift_remove: { p_id: sh }, week: { p_week: D, p_state: 'draft' }, week_copy: { p_from: D, p_to: D },
       person_add: { p_name: 'X' }, person_name: { p_person: idW, p_name: 'X' }, person_code: { p_person: idW }, person_remove: { p_person: idW }, release: { p_person: idW }, group_save: { p_id: g.id, p_name: 'X', p_leader: null, p_members: [], p_shifts: true, p_hours: true, p_wages: true }, group_remove: { p_id: g.id }, place_save: { p_id: null, p_name: 'X', p_note: '', p_gone: false }, restore: { p_backup: 1 },
       hours_save: { p_rows: [{ source: 'tr/w', shift: 'tr', person: idW, name: 'W', place: '', day: D, min: 1, rate: 1 }], p_tips: [], p_remove: ['tr/w'] }, tip_split: { p_shift: 'tr', p_parts: {} }, report_add: { p_id: crypto.randomUUID(), p_text: 'x' }, report_state: { p_id: mark1, p_state: 'done' }, reports_seen: {}, back: { p_version: 16 },
-      manager_set: { p_person: idW, p_code: 'abcdef123456' }, power: { p_stop: true }, watch: {}, watch_seen: { p_person: idW, p_until: '2099-01-01' }, online: {}, trial: { p_do: 'role', p_role: 'manager' } };
+      manager_set: { p_person: idW, p_code: 'abcdef123456' }, power: { p_stop: true }, watch: {}, watch_seen: { p_person: idW, p_until: '2099-01-01' }, online: {}, prepared: {}, trial: { p_do: 'role', p_role: 'manager' } };
     const tryAll = async (as) => {
       for (const [fn, args] of Object.entries(deeds)) { r = await rpc(fn, { p_token: x1, ...args }); ok(`trial as ${as} CAN NOT use ${fn}`, r.error === 'trial' && Object.keys(r).length === 1, r); }
       if (window.db) {

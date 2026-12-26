@@ -185,7 +185,7 @@ function haltView(view) {
   let n = 0;
   H.box.replaceChildren(h('img', { src: 'icon-192.png', alt: '', width: '92', height: '92', onclick: () => { if (++n === 5) H.box.append(haltForm()); } }), h('h1', { tabindex: '-1', autofocus: true }, why('stopped')),
     ...(v && teamToken() ? [h('p', {}, 'אפשר לחזור זמנית לגרסה הקודמת'), h('button', { class: 'btn primary', onclick: () => haltView('warn') }, `לגרסה ${v}`, why1('עד שהתקלה תתוקן'))] : [h('p', {}, 'שום דבר לא נמחק. נחזור ברגע שהתקלה תתוקן.')]),
-    ...(teamToken() ? [h('button', { class: 'btn', onclick: () => haltView('report') }, 'יש לכם בעיה? כתבו לנו כאן', why1('ההודעה מגיעה למתכנת ולמנהל'))] : []));
+    ...(teamToken() ? [h('button', { class: 'btn', onclick: () => haltView('report') }, 'יש לכם בעיה? כתבו לנו כאן', why1(whoReads()))] : []));
 }
 
 /* ---------- an older version, until a problem is repaired ---------- */
@@ -275,6 +275,9 @@ async function afterTry() {
    A message is kept on the phone until the server has it, and goes only with the account that wrote it. */
 const KEY_REPORTS = 'yomit.reports', STATES = { new: 'התקבל', doing: 'בטיפול', done: 'טופל' };
 const waitingReports = () => { try { const l = JSON.parse(read(KEY_REPORTS)); return Array.isArray(l) ? l : []; } catch { return []; } };
+/* The test user of the dev: what it writes reaches only the dev. The server keeps it apart. */
+const amTest = () => !!whoAmI()?.trial;
+const whoReads = () => (amTest() ? 'בדיקה: ההודעה מגיעה רק למתכנת' : 'ההודעה מגיעה רק למתכנת ולמנהל');
 const mineToSend = () => waitingReports().filter((x) => x.who === teamToken()?.slice(0, 12));
 const dropReport = (id) => write(KEY_REPORTS, JSON.stringify(waitingReports().filter((x) => x.id !== id)));
 let sendingReports = null;
@@ -319,14 +322,14 @@ function openReports() {
   };
   const change = async (b, x, k) => { if (x.state === k) return; b.disabled = true; const r = await call('report_state', { p_token: teamToken(), p_id: x.id, p_state: k }); toast(r.error ? why(r.error) : k === 'done' ? 'ההודעה עברה ל"טופלו"' : `סומן: ${STATES[k]}`); await load(); };
   const one = (x, r) => h('div', { class: 'row message' },
-    h('div', { class: 'top' }, h('b', {}, r.all ? `${x.name}${x.name === RANK[x.role] ? '' : `, ${RANK[x.role]}`}` : whenText(x.at)), x.fresh ? h('span', { class: 'tag' }, 'חדשה') : null, r.can ? null : h('span', { class: `state ${x.state}` }, STATES[x.state])),
+    h('div', { class: 'top' }, h('b', {}, r.all ? x.trial ? `משתמש הבדיקה, ${RANK[x.role]}` : `${x.name}${x.name === RANK[x.role] ? '' : `, ${RANK[x.role]}`}` : whenText(x.at)), x.trial ? h('span', { class: 'tag test' }, 'בדיקה') : null, x.fresh ? h('span', { class: 'tag' }, 'חדשה') : null, r.can ? null : h('span', { class: `state ${x.state}` }, STATES[x.state])),
     h('small', {}, `${r.all ? `${whenText(x.at)}, ` : ''}${x.app ? `גרסה ${x.app}` : 'גרסה לא ידועה'}`), h('p', { class: 'said' }, x.text),
     r.can ? h('div', { class: 'chips' }, Object.entries(STATES).map(([k, name]) => h('button', { class: `state ${k}`, 'aria-pressed': String(x.state === k), onclick: (e) => change(e.currentTarget, x, k) }, name))) : null);
   const form = reportForm(() => load());
-  const win = sheet(boss ? 'הודעות מהמשתמשים' : 'יש לכם בעיה? כתבו לנו', h('div', {}, boss ? null : h('p', {}, 'ההודעה מגיעה רק למתכנת ולמנהל. עובדים אחרים לא רואים אותה.'), boss ? [list, h('details', {}, h('summary', {}, 'לכתוב הודעה בעצמי'), form)] : [form, list], h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  const win = sheet(boss ? 'הודעות מהמשתמשים' : 'יש לכם בעיה? כתבו לנו', h('div', {}, amTest() ? h('p', {}, 'בדיקה: ההודעה מגיעה רק למתכנת. המנהל, ראשי הצוות והעובדים לא רואים אותה.') : boss ? null : h('p', {}, 'ההודעה מגיעה רק למתכנת ולמנהל. עובדים אחרים לא רואים אותה.'), boss ? [list, h('details', {}, h('summary', {}, 'לכתוב הודעה בעצמי'), form)] : [form, list], h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
   list.append(h('p', {}, 'טוען...')); load();
 }
-const reportTile = () => (!teamToken() || !myRole() ? null : isTop(myRole()) ? wideTile('הודעות מהמשתמשים', 'תקלות שכתבו לכם, ואפשר גם לכתוב', 'bell', openReports) : wideTile('יש לכם בעיה? כתבו לנו כאן', 'ההודעה מגיעה רק למתכנת ולמנהל', 'bell', openReports));
+const reportTile = () => (!teamToken() || !myRole() ? null : isTop(myRole()) ? wideTile('הודעות מהמשתמשים', 'תקלות שכתבו לכם, ואפשר גם לכתוב', 'bell', openReports) : wideTile('יש לכם בעיה? כתבו לנו כאן', whoReads(), 'bell', openReports));
 const knocked = () => teamToken() && T.knocks && myRole() === 'dev';
 const knockCard = () => (knocked() ? h('button', { class: 'card glass alert knock', onclick: openUsers }, icon('phone'), h('span', {}, h('b', {}, 'מישהו ניסה להיכנס ממכשיר אחר'), h('small', {}, T.knocks === 1 ? 'אצל משתמש אחד. לחץ כדי לראות' : `אצל ${T.knocks} משתמשים. לחץ כדי לראות`)), icon('left')) : null);
 const newsCard = () => (teamToken() && T.news && isTop(myRole()) ? h('button', { class: 'card glass alert', onclick: openReports }, icon('bell'), h('span', {}, h('b', {}, T.news === 1 ? 'הודעה חדשה על תקלה' : `${T.news} הודעות חדשות על תקלות`), h('small', {}, 'לחץ כדי לקרוא')), icon('left')) : null);
@@ -853,8 +856,8 @@ function editGroup(g, done) {
 }
 
 /* ---------- the entrance of the dev, and of the manager ---------- */
-const NEED_SERVER = 19; /* the version of setup.sql that this app needs */
-const HISTORY = ['22: דף לכל עובד, תיקון שם ומשמרת, ואיחוד של שמות כפולים', '21: סיכום עובדים, טבלה אחת לכל חודש', '20: צור קוד והחלף קוד לכל עובד, המשמרות של כל עובד ברשימה, ותיקונים למשמרות של דצמבר', '19: הודעות שטופלו עוברות לרשימה נפרדת, וקוד ניסיון למתכנת', '18: הגרסה של כל משתמש, ואזהרה על ניסיון כניסה ממכשיר אחר', '17: סידור נקי לפי ימים, מקומות עבודה משותפים, הודעות על תקלות וחזרה זמנית לגרסה קודמת', '16: תפריטים, צבע אחד, מי מחובר עכשיו והודעת גרסה חדשה', '15: כל הניהול במקום אחד, ודרך אחת להוסיף עובד', '14: גרסה חדשה יוצאת קודם רק למתכנת', '13: כל המשתמשים, מכשיר אחד לכל קוד, ועצירת האפליקציה', '12: התנתקות מהחשבון בהגדרות', '11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
+const NEED_SERVER = 20; /* the version of setup.sql that this app needs */
+const HISTORY = ['23: הודעות של משתמש הבדיקה מגיעות רק למתכנת, עם הסימון בדיקה', '22: דף לכל עובד, תיקון שם ומשמרת, ואיחוד של שמות כפולים', '21: סיכום עובדים, טבלה אחת לכל חודש', '20: צור קוד והחלף קוד לכל עובד, המשמרות של כל עובד ברשימה, ותיקונים למשמרות של דצמבר', '19: הודעות שטופלו עוברות לרשימה נפרדת, וקוד ניסיון למתכנת', '18: הגרסה של כל משתמש, ואזהרה על ניסיון כניסה ממכשיר אחר', '17: סידור נקי לפי ימים, מקומות עבודה משותפים, הודעות על תקלות וחזרה זמנית לגרסה קודמת', '16: תפריטים, צבע אחד, מי מחובר עכשיו והודעת גרסה חדשה', '15: כל הניהול במקום אחד, ודרך אחת להוסיף עובד', '14: גרסה חדשה יוצאת קודם רק למתכנת', '13: כל המשתמשים, מכשיר אחד לכל קוד, ועצירת האפליקציה', '12: התנתקות מהחשבון בהגדרות', '11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
 /* What everyone has, what waits for the dev, and the way between them. */
 function openVersions() {
   const box = h('div', {}); let live = null, next = null, failed = false;

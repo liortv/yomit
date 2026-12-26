@@ -256,7 +256,7 @@ async function ranks({ ok, login, see, wage, devCode, boss, idM, D, S2 }) {
 
   /* the dev */
   r = await wage(dev); ok('the dev sees everything the manager sees', r.role === 'dev' && /6111/.test(digits(r)) && /6555/.test(digits(r)) && /6444/.test(digits(r)) && r.tips.length > 0, r);
-  r = await rpc('state', { p_token: dev, p_week: D, p_app: 8 }); ok('and the versions', r.dev.server === 20 && r.dev.stopped === false && r.dev.phones.some((x) => x.app === 8) && r.people.length > 5, r.dev);
+  r = await rpc('state', { p_token: dev, p_week: D, p_app: 8 }); ok('and the versions', r.dev.server === 21 && r.dev.stopped === false && r.dev.phones.some((x) => x.app === 8) && r.people.length > 5, r.dev);
   r = await rpc('manager_set', { p_token: dev, p_person: idDev }); ok('the dev stays the dev', r.error === 'rank', r);
   await group(boss, { p_id: null, p_name: 'Two', p_leader: ID.Shir, p_members: [ID.Noa], p_wages: true });
   r = await rpc('manager_set', { p_token: dev, p_person: ID.Shir, p_code: 'shir1' }); ok('a weak code for a manager is refused', r.error === 'weak' && (await see(boss)).me.role === 'manager', r);
@@ -328,7 +328,7 @@ async function power({ ok, login, see, wage, pick, devCode, managerCode, boss, i
 
   /* stopping */
   const status = (t) => rpc('status', { p_token: t }), was = str([(await see(dev)).shifts, (await wage(dev)).rows, (await users(dev)).count]);
-  r = await status(w2); ok('while it runs, everyone is told so', r.stopped === false && r.open && r.in && Object.keys(r).length === 3, r);
+  r = await status(w2); ok('while it runs, everyone is told so', r.stopped === false && r.open && r.in && r.may === 19 && Object.keys(r).length === 4, r);
   for (const [who, t] of [['the manager', boss], ['a leader', l2], ['a worker', w2], ['a stranger', newToken()], ['no token', null]]) { r = await rpc('power', { p_token: t, p_stop: true }); ok(`${who} CAN NOT stop the app`, r.error === 'dev' && !(await status(null)).stopped, r); }
   r = await rpc('power', { p_token: dev, p_stop: true }); ok('the dev stops it', r.ok && r.stopped, r);
   const shift = (await see(dev)).shifts[0]?.id || idW;
@@ -482,7 +482,7 @@ async function power({ ok, login, see, wage, pick, devCode, managerCode, boss, i
     const deeds = { pick: { p_shift: sh }, unpick: { p_shift: sh }, assign: { p_shift: sh, p_person: idW, p_on: false }, move: { p_from: sh, p_to: nobody, p_person: idW }, shift_save: { p_id: null, p_day: D, p_starts: '08:00', p_ends: '09:00', p_title: 'x', p_need: 1 }, shift_remove: { p_id: sh }, week: { p_week: D, p_state: 'draft' }, week_copy: { p_from: D, p_to: D },
       person_add: { p_name: 'X' }, person_name: { p_person: idW, p_name: 'X' }, person_code: { p_person: idW }, person_merge: { p_from: idW, p_to: idW }, hour_fix: { p_hour: idW, p_min: 5 }, fixes: {}, person_remove: { p_person: idW }, release: { p_person: idW }, group_save: { p_id: g.id, p_name: 'X', p_leader: null, p_members: [], p_shifts: true, p_hours: true, p_wages: true }, group_remove: { p_id: g.id }, place_save: { p_id: null, p_name: 'X', p_note: '', p_gone: false }, restore: { p_backup: 1 },
       hours_save: { p_rows: [{ source: 'tr/w', shift: 'tr', person: idW, name: 'W', place: '', day: D, min: 1, rate: 1 }], p_tips: [], p_remove: ['tr/w'] }, tip_split: { p_shift: 'tr', p_parts: {} }, report_state: { p_id: mark1, p_state: 'done' }, reports_seen: {}, back: { p_version: 16 },
-      manager_set: { p_person: idW, p_code: 'abcdef123456' }, power: { p_stop: true }, watch: {}, watch_seen: { p_person: idW, p_until: '2099-01-01' }, online: {}, prepared: {}, trial: { p_do: 'role', p_role: 'manager' } };
+      manager_set: { p_person: idW, p_code: 'abcdef123456' }, allow: { p_who: 'all', p_version: 999 }, power: { p_stop: true }, watch: {}, watch_seen: { p_person: idW, p_until: '2099-01-01' }, online: {}, prepared: {}, trial: { p_do: 'role', p_role: 'manager' } };
     /* What the test user writes reaches the dev only: not the manager, a leader or a worker, not as a number and not in a backup list. */
     const others = async () => { const o = []; for (const t of [boss, w2, l3]) o.push(await rpc('reports', { p_token: t }), (await status(t)).news ?? null, (await rpc('backups', { p_token: t }))); o.push((await users(boss)), (await see(boss)).shifts); return sure(o); }, tests = []; ok('test message: the three others are really connected', (await see(boss)).me.role === 'manager' && (await see(w2)).me.role === 'worker' && (await see(l3)).me.role === 'leader', 0);
     const tells = async (as) => {
@@ -539,6 +539,47 @@ async function power({ ok, login, see, wage, pick, devCode, managerCode, boss, i
     }
     await rpc('reports_seen', { p_token: dev }); ok('test message: after the dev read them there is nothing new', (await status(dev)).news === 0, 0);
     await rpc('hours_save', { p_token: boss, p_rows: [], p_tips: [{ shift: 'tr', day: D, place: '', amount: 0 }], p_remove: ['tr/w'] });
+  }
+  /* Version 21: hours and wages of any dates, and which version each rank may use */
+  {
+    const day = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10), next = Math.round((Date.parse(D) - Date.parse(day(0))) / 864e5), span = (t, a = D, b = D) => rpc('span', { p_token: t, p_from: a, p_to: b }), state = (t, app) => rpc('state', { p_token: t, p_week: D, ...(app ? { p_app: app } : {}) }), allow = (t, who, v) => rpc('allow', { p_token: t, p_who: who, p_version: v });
+    const l4 = newToken(); await rpc('release', { p_token: dev, p_person: idL }); r = await login('Leo', (await users(dev)).people.find((p) => p.id === idL).code, l4, '7.7.7.8'); ok('span: a leader is connected for this', r.role === 'leader', r);
+    await rpc('group_save', { p_token: boss, p_id: g.id, p_name: 'Kitchen', p_leader: idL, p_members: [idW], p_shifts: true, p_hours: true, p_wages: true });
+    const row = (k, person, name, min, rate) => ({ source: `sp/${k}`, shift: 'sp', person, name, place: '', day: D, min, rate });
+    await rpc('hours_save', { p_token: boss, p_rows: [row('w', idW, 'Wendy', 301, 7001), row('l', idL, 'Leo', 302, 7002), row('n', null, 'Nobody', 303, 7003)], p_tips: [{ shift: 'sp', day: D, place: '', amount: 7777 }], p_remove: [] });
+    r = await span(boss); ok('span: the manager gets everyone and the tip of the day', ['sp/w', 'sp/l', 'sp/n'].length === r.rows.filter((x) => x.shift === 'sp').length && r.tips.some((t) => t.amount === 7777) && r.role === 'manager', r);
+    ok('span: the dev gets the same', JSON.stringify((await span(dev)).rows.map((x) => x.id)) === JSON.stringify(r.rows.map((x) => x.id)), 0);
+    r = await span(w2); ok('span: a worker gets ONLY their own row', r.rows.length > 0 && r.rows.every((x) => x.mine && x.person === idW) && r.rows.some((x) => x.min === 301 && x.rate === 7001) && !r.tips.length && !/7002|7003|7777|Leo"|Nobody/.test(digits({ ...r, viewers: 0 })), r);
+    r = await span(l4); ok('span: a leader gets ONLY their own row, also when the group is open to them', r.rows.length > 0 && r.rows.every((x) => x.mine) && !r.tips.length && !/7001|7003|7777|Wendy|Nobody/.test(digits(r)), r);
+    r = await wage(l4); ok('span: and the screen of the group still works as before', r.rows.some((x) => x.min === 301), r);
+    for (const [who, t] of [['a stranger', newToken()], ['no token', null], ['quotes', "' or 1=1 --"]]) { r = await span(t); ok(`span: ${who} gets nothing`, r.error === 'out' && Object.keys(r).length === 1, r); }
+    ok('span: strange dates are refused', (await span(boss, D, day(next - 1))).error === 'bad' && (await span(boss, '2020-01-01', '2026-12-31')).error === 'bad' && (await span(boss, null, D)).error === 'bad', 0);
+    r = await span(boss, day(next + 1), day(next + 2)); ok('span: only the dates that were asked', !r.rows.some((x) => x.shift === 'sp') && !r.tips.some((x) => x.shift === 'sp'), r);
+    const [wr, lr, nr] = ['w', 'l', 'n'].map((k) => `sp/${k}`); void [wr, lr, nr];
+    const ids = Object.fromEntries((await span(boss)).rows.filter((x) => x.shift === 'sp').map((x) => [x.min, x.id])); await rpc('tip_split', { p_token: boss, p_shift: 'sp', p_parts: { [ids[301]]: 1111, [ids[302]]: 2222, [ids[303]]: 4444 } });
+    r = await span(w2); ok('span: a worker sees only their own part of the tip', r.rows.some((x) => x.tip === 1111) && !/2222|4444|7777/.test(digits(r)), r);
+
+    const had = (await state(dev)).dev.allow; ok('versions: the dev sees what is open to whom', had.all >= 1 && had.manager >= had.all && (await state(dev)).may === 999, had);
+    for (const [who, t] of [['the manager', boss], ['a worker', w2], ['a leader', l4], ['a stranger', newToken()], ['no token', null]]) for (const to of ['manager', 'all']) { r = await allow(t, to, 500); ok(`versions: ${who} CAN NOT open one (${to})`, r.error === 'dev' && Object.keys(r).length === 1, r); }
+    ok('versions: and nothing changed', JSON.stringify((await state(dev)).dev.allow) === JSON.stringify(had), 0);
+    ok('versions: nonsense is refused', (await allow(dev, 'worker', 20)).error === 'bad' && (await allow(dev, 'all', 0)).error === 'bad' && (await allow(dev, 'all', null)).error === 'bad' && (await allow(dev, null, 20)).error === 'bad', 0);
+    await allow(dev, 'all', 19); for (const t of [boss, w2, l4]) await state(t, 19);
+    const all4 = async (t) => [await state(t), await span(t), await wage(t), await rpc('reports', { p_token: t }), await rpc('users', { p_token: t }), await rpc('team', { p_token: t, p_week: D }), await rpc('places', { p_token: t }), await rpc('pick', { p_token: t, p_shift: idW }), await rpc('report_add', { p_token: t, p_id: crypto.randomUUID(), p_text: 'x' }), await rpc('fixes', { p_token: t })];
+    for (const [who, t] of [['the manager', boss], ['a leader', l4], ['a worker', w2]]) {
+      r = await state(t, 24); ok(`versions: 24 is not open to ${who}`, r.error === 'early' && Object.keys(r).length === 1, r);
+      r = await all4(t); ok(`versions: with 24 ${who} gets NOTHING from any question`, r.every((x) => x.error === 'early' && Object.keys(x).length === 1), r); r = await status(t); ok(`versions: and hears which one is open (${who})`, r.may === 19 && !r.in && !('news' in r), r);
+      if (window.db) for (const q of ['hours', 'wages', 'tips', 'codes']) { r = await raw(`select * from yomit.${q}`, t); ok(`RLS, a version that is not open: no rows of ${q} for ${who}`, r === 0 || typeof r === 'string', r); }
+      r = await state(t, 19); ok(`versions: back in 19 everything works again for ${who}, without a code`, r.status === 'ok' && (await span(t)).ok, r);
+    }
+    ok('versions: the dev uses 24 meanwhile', (await state(dev, 24)).status === 'ok', 0);
+    r = await allow(dev, 'manager', 24); ok('versions: the dev opens 24 to the manager only', r.ok && r.manager === 24 && r.all === 19, r);
+    ok('versions: now the manager enters 24', (await state(boss, 24)).status === 'ok' && (await status(boss)).may === 24 && (await span(boss)).ok, 0);
+    ok('versions: and the others still do not', (await state(w2, 24)).error === 'early' && (await state(l4, 24)).error === 'early' && (await status(w2)).may === 19, 0); for (const t of [w2, l4]) await state(t, 19);
+    r = (await state(dev)).dev.phones; ok('versions: the dev sees who is on which', r.some((x) => x.role === 'manager' && x.app === 24) && r.some((x) => x.role === 'worker' && x.app === 19), r);
+    await allow(dev, 'manager', 19); ok('versions: the dev takes it back from the manager', (await state(boss)).error === 'early' && (await state(boss, 19)).status === 'ok', 0);
+    r = await allow(dev, 'all', 24); ok('versions: opened to everyone', r.all === 24 && r.manager === 24 && (await state(w2, 24)).status === 'ok' && (await state(l4, 24)).status === 'ok' && (await state(boss, 24)).status === 'ok', r);
+    r = await login('Leo', (await users(dev)).people.find((p) => p.id === idL).code, newToken(), '7.7.7.9'); ok('versions: a code is still for one phone', r.error === 'busy', r);
+    await rpc('hours_save', { p_token: boss, p_rows: [], p_tips: [{ shift: 'sp', day: D, place: '', amount: 0 }], p_remove: ['sp/w', 'sp/l', 'sp/n'] }); await allow(dev, 'all', 900);
   }
   /* Version 15: places, messages about problems, and an older version while the app is stopped */
   {

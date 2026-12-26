@@ -120,6 +120,10 @@ create or replace trigger people_guard after update on yomit.people for each row
 create table if not exists yomit.power (id int primary key check (id = 1), stopped boolean not null default false, at timestamptz not null default now());
 insert into yomit.power (id) values (1) on conflict do nothing;
 alter table yomit.power add column if not exists back int check (back between 1 and 999); -- while it is stopped: the older version that people may use meanwhile
+-- The newest version that each rank may use. The dev may use every version. A new version is open to nobody else until the dev says so.
+alter table yomit.power add column if not exists app_all int check (app_all between 1 and 999);
+alter table yomit.power add column if not exists app_manager int check (app_manager between 1 and 999);
+update yomit.power set app_all = coalesce(app_all, 19), app_manager = coalesce(app_manager, app_all, 19) where app_all is null or app_manager is null;
 
 create table if not exists yomit.devices (
   id uuid primary key default gen_random_uuid(),
@@ -347,15 +351,20 @@ create or replace function yomit.stopped() returns boolean language sql stable s
 create or replace function yomit.through(p_back int) returns boolean language sql stable security definer set search_path = '' as
 $$ select p_back is not null and exists (select from yomit.power where id = 1 and stopped and back = p_back) $$;
 -- Whose phone it is, also while the app is stopped. Only for writing about a problem and for moving to the older version.
+create or replace function yomit.app_for(p_role text) returns int language sql stable security definer set search_path = '' as
+$$ select case p_role when 'dev' then 999 when 'manager' then (select greatest(app_manager, app_all) from yomit.power where id = 1) else (select app_all from yomit.power where id = 1) end $$;
+-- Is this a connected phone that runs a version which is not open to its rank yet. Such a phone gets nothing until it is back in the regular version.
+create or replace function yomit.early(p_token text) returns boolean language sql stable security definer set search_path = '' as
+$$ select exists (select from yomit.devices d join yomit.people p on p.id = d.person_id where d.token_hash = yomit.mark(p_token) and d.status = 'ok' and p.active and d.app > yomit.app_for(p.role)) $$;
 create or replace function yomit.owner_of(p_token text) returns yomit.people language sql stable set search_path = '' as
-$$ select p.* from yomit.devices d join yomit.people p on p.id = d.person_id where d.token_hash = yomit.mark(p_token) and d.status = 'ok' and p.active $$;
+$$ select p.* from yomit.devices d join yomit.people p on p.id = d.person_id where d.token_hash = yomit.mark(p_token) and d.status = 'ok' and p.active and coalesce(d.app, 0) <= yomit.app_for(p.role) $$;
 -- Asking for 'manager' is also answered by the dev, who is above. Asking for any other rank is exact.
 -- While the app is stopped only the dev is somebody, and a phone that moved to the older version the dev chose. Every function and every policy asks here, so this one line stops them all.
 create or replace function yomit.who(p_token text, p_role text default null) returns yomit.people language plpgsql stable set search_path = '' as $$
 declare v yomit.people;
 begin
   select p.* into v from yomit.devices d join yomit.people p on p.id = d.person_id
-    where d.token_hash = yomit.mark(p_token) and d.status = 'ok' and p.active and (p.role = 'dev' or not yomit.stopped() or yomit.through(d.back)) and (p_role is null or p.role = p_role or (p_role = 'manager' and p.role = 'dev'));
+    where d.token_hash = yomit.mark(p_token) and d.status = 'ok' and p.active and coalesce(d.app, 0) <= yomit.app_for(p.role) and (p.role = 'dev' or not yomit.stopped() or yomit.through(d.back)) and (p_role is null or p.role = p_role or (p_role = 'manager' and p.role = 'dev'));
   return v;
 end $$;
 
@@ -369,7 +378,7 @@ $$ select t.* from yomit.trial t where t.token_hash = yomit.mark(p_token) and t.
 -- The answer to whoever may not do this. While the app is stopped, that is the reason, and the test user is told that nothing was saved.
 drop function if exists yomit.no(text); -- the one from before version 17
 create or replace function yomit.no(t text, p_token text default null) returns jsonb language sql stable security definer set search_path = '' as
-$$ select yomit.err(case when yomit.stopped() then 'stopped' when (yomit.trial_of(p_token)).id is not null then 'trial' else t end) $$;
+$$ select yomit.err(case when yomit.stopped() then 'stopped' when (yomit.trial_of(p_token)).id is not null then 'trial' when yomit.early(p_token) then 'early' else t end) $$;
 create or replace function yomit.note(p uuid, a text, d jsonb) returns void language sql volatile set search_path = '' as $$ insert into yomit.log (person_id, action, detail) values (p, a, d) $$;
 
 create or replace function yomit.ip() returns text language plpgsql stable set search_path = '' as $$
@@ -447,7 +456,7 @@ end $$;
 -- The number of a person, only if someone else has the same name now.
 create or replace function yomit.twin(p_id uuid) returns int language sql stable security definer set search_path = '' as
 $$ select p.num from yomit.people p where p.id = p_id and p.active and exists (select from yomit.people o where o.active and o.id <> p.id and yomit.plain(o.name) = yomit.plain(p.name)) $$;
-create or replace function yomit.version() returns int language sql immutable set search_path = '' as $$ select 20 $$;
+create or replace function yomit.version() returns int language sql immutable set search_path = '' as $$ select 21 $$;
 drop function if exists public.yomit_state(text, date); -- the one from before version 8
 create or replace function public.yomit_state(p_token text, p_week date default null, p_app int default null) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
@@ -464,6 +473,7 @@ begin
     if v.id is null then return yomit.no('out', p_token); end if;
     if v.role <> 'dev' and yomit.stopped() and not yomit.through(d.back) then return yomit.err('stopped'); end if;
     if d.seen < now() - interval '1 hour' or d.app is distinct from coalesce(p_app, d.app) then update yomit.devices set seen = now(), app = coalesce(p_app, app) where id = d.id; end if;
+    if coalesce(p_app, d.app, 0) > yomit.app_for(v.role) then return yomit.err('early'); end if;
   end if;
   -- The timer of the server makes the backup. This is a second way, in case the timer stops.
   if not exists (select from yomit.backups where kind = 'daily' and at > now() - interval '1 hour') then perform yomit.backup(); end if;
@@ -471,7 +481,7 @@ begin
   v_week := yomit.week_of(coalesce(p_week, yomit.now_here()::date));
   select state into v_state from yomit.weeks where start = v_week;
   v_out := jsonb_build_object('status', 'ok', 'me', jsonb_build_object('name', v.name, 'role', v.role) || case when tr.id is not null then '{"trial": true}'::jsonb else '{}'::jsonb end,
-    'now', to_char(yomit.now_here(), 'YYYY-MM-DD"T"HH24:MI'), 'week', v_week,
+    'now', to_char(yomit.now_here(), 'YYYY-MM-DD"T"HH24:MI'), 'week', v_week, 'may', yomit.app_for(v.role),
     'state', case when v_state = 'draft' and not boss then 'none' else coalesce(v_state, 'none') end,
     'open', coalesce((select jsonb_agg(w.start order by w.start) from yomit.weeks w where w.state = 'open' and w.start >= yomit.week_of(yomit.now_here()::date)), '[]'),
     'shifts', coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'day', s.day, 'starts', to_char(s.starts, 'HH24:MI'), 'ends', to_char(s.ends, 'HH24:MI'), 'title', s.title, 'need', s.need,
@@ -490,9 +500,10 @@ begin
   end if;
   if v.role = 'dev' then
     v_out := v_out || jsonb_build_object('dev', jsonb_build_object('server', yomit.version(), 'stopped', yomit.stopped(), 'back', (select w.back from yomit.power w where w.id = 1),
+      'allow', jsonb_build_object('all', yomit.app_for('worker'), 'manager', yomit.app_for('manager')),
       'visit', (select to_char(a.at at time zone 'Asia/Jerusalem', 'YYYY-MM-DD"T"HH24:MI') from yomit.alive a),
       'backup', (select to_char(max(b.at) at time zone 'Asia/Jerusalem', 'YYYY-MM-DD"T"HH24:MI') from yomit.backups b where b.kind = 'daily'),
-      'phones', coalesce((select jsonb_agg(jsonb_build_object('name', p.name, 'label', x.label, 'app', x.app, 'seen', x.seen at time zone 'Asia/Jerusalem') order by x.seen desc) from yomit.devices x join yomit.people p on p.id = x.person_id where x.status = 'ok' and p.active), '[]')));
+      'phones', coalesce((select jsonb_agg(jsonb_build_object('name', p.name, 'role', p.role, 'label', x.label, 'app', x.app, 'seen', x.seen at time zone 'Asia/Jerusalem') order by x.seen desc) from yomit.devices x join yomit.people p on p.id = x.person_id where x.status = 'ok' and p.active), '[]')));
   end if;
   return v_out;
 end $$;
@@ -506,7 +517,8 @@ declare v_stopped boolean := yomit.stopped(); v yomit.people := yomit.who(p_toke
 begin
   if tr.id is not null and (tr.here is null or tr.here < now() - interval '8 seconds') then update yomit.trial set here = now() where id = tr.id; end if;
   if v.id is not null then update yomit.devices set here = now() where token_hash = yomit.mark(p_token) and status = 'ok' and (here is null or here < now() - interval '8 seconds'); end if;
-  v_out := jsonb_build_object('stopped', v_stopped, 'open', not v_stopped or v.id is not null, 'in', v.id is not null or tr.id is not null);
+  v_out := jsonb_build_object('stopped', v_stopped, 'open', not v_stopped or v.id is not null, 'in', v.id is not null or tr.id is not null)
+    || coalesce((select jsonb_build_object('may', yomit.app_for(p.role)) from yomit.devices d join yomit.people p on p.id = d.person_id where d.token_hash = yomit.mark(p_token) and d.status = 'ok' and p.active), '{}');
   if v_stopped then
     o := yomit.owner_of(p_token);
     if o.id is not null then v_out := v_out || jsonb_build_object('back', (select back from yomit.power where id = 1)); end if;
@@ -658,6 +670,24 @@ begin
   if not p_stop then update yomit.devices set back = null where back is not null; end if;
   perform yomit.note(v.id, case when p_stop then 'stop' else 'start' end, jsonb_build_object('back', v_back));
   return jsonb_build_object('ok', true, 'stopped', p_stop, 'back', v_back);
+end $$;
+-- Which rank may use which version. 'manager': only the manager, before the others. 'all': everyone. Taking the manager back is the number that everyone has.
+-- The files of the regular version are changed separately. This number has to be raised before them.
+create or replace function yomit.allow(p_who text, p_version int) returns text language plpgsql volatile set search_path = '' as $$
+begin
+  if p_version is null or p_version not between 1 and 999 or p_who is null or p_who not in ('manager', 'all') then return 'bad'; end if;
+  if p_who = 'all' then update yomit.power set app_all = p_version, app_manager = p_version where id = 1;
+  else update yomit.power set app_manager = greatest(p_version, app_all) where id = 1; end if;
+  return 'ok';
+end $$;
+create or replace function public.yomit_allow(p_token text, p_who text, p_version int) returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare v yomit.people := yomit.who(p_token, 'dev');
+begin
+  if v.id is null then return yomit.no('dev', p_token); end if;
+  if yomit.allow(p_who, p_version) <> 'ok' then return yomit.err('bad'); end if;
+  perform yomit.note(v.id, 'allow', jsonb_build_object('who', p_who, 'version', p_version));
+  return jsonb_build_object('ok', true, 'all', yomit.app_for('worker'), 'manager', yomit.app_for('manager'));
 end $$;
 -- The test user, only for the dev. p_do: 'code' makes a new code and shows it once, 'role' changes the rank and keeps the code and the
 -- phone, 'release' frees the phone, 'off' cancels the code. Without p_do it only says how things are.
@@ -1077,6 +1107,23 @@ begin
       from yomit.tips t where t.day >= a and t.day < b and t.amount > 0), '[]'));
 end $$;
 
+-- The same for any dates, for the days of the schedule and for the sums of a week or a month. The policies decide here too.
+-- A leader gets only their own here. The group has a screen of its own, with what the manager allowed.
+create or replace function public.yomit_span(p_token text, p_from date, p_to date) returns jsonb
+language plpgsql volatile security invoker set search_path = '' as $$
+declare v_role text;
+begin
+  perform set_config('yomit.token', coalesce(p_token, ''), true);
+  v_role := yomit.my_role();
+  if v_role is null then return yomit.no('out', p_token); end if;
+  if p_from is null or p_to is null or p_to < p_from or p_to - p_from > 62 then return yomit.err('bad'); end if;
+  return jsonb_build_object('ok', true, 'role', v_role, 'from', p_from, 'to', p_to, 'viewers', yomit.my_viewers(),
+    'rows', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'shift', x.shift, 'person', x.person_id, 'mine', coalesce(x.person_id = yomit.me(), false), 'name', x.name, 'place', x.place, 'day', x.day, 'min', x.minutes, 'rate', w.rate, 'tip', w.tip) order by x.day, x.shift, x.source)
+      from yomit.hours x left join yomit.wages w on w.hour_id = x.id where x.day between p_from and p_to and x.gone_at is null and ((select yomit.sees_boss()) or x.person_id = (select yomit.me()))), '[]') || yomit.trial_rows(p_from, p_to + 1),
+    'tips', coalesce((select jsonb_agg(jsonb_build_object('shift', t.shift, 'day', t.day, 'place', t.place, 'amount', t.amount) order by t.day, t.shift)
+      from yomit.tips t where t.day between p_from and p_to and t.amount > 0), '[]'));
+end $$;
+
 -- The groups of a leader, and in which shifts the workers of these groups are. Here too the policies decide, not this text.
 create or replace function public.yomit_team(p_token text, p_week date) returns jsonb
 language plpgsql volatile security invoker set search_path = '' as $$
@@ -1384,7 +1431,7 @@ begin
   return query select v_dev, v_manager, case when v_timer then 'פועל' else 'פועל רק כשפותחים את האפליקציה' end,
     coalesce((select string_agg(p.name || ' (' || coalesce(l.detail ->> 'label', '') || ')', ', ') from yomit.log l join yomit.people p on p.id = l.person_id where l.action = 'one_device' and l.at > now() - interval '1 minute'), 'לא היו');
 end $$;
-revoke all on function yomit.top_code(text, text), yomit.new_dev_code(), yomit.new_manager_code(), yomit.free_top(text), yomit.free_dev(), yomit.free_manager(), yomit.app_on(), yomit.finish() from public, anon, authenticated;
+revoke all on function yomit.top_code(text, text), yomit.new_dev_code(), yomit.new_manager_code(), yomit.free_top(text), yomit.free_dev(), yomit.free_manager(), yomit.app_on(), yomit.allow(text, int), yomit.finish() from public, anon, authenticated;
 notify pgrst, 'reload schema';
 
 select * from yomit.finish();

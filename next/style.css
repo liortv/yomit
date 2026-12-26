@@ -318,6 +318,8 @@ span.state.doing { background: var(--gold); color: #241A00; } span.state.done { 
 .rank-tag { margin-inline-start: auto; background: var(--faint); border: 1px solid var(--edge); } .rank-tag.dev, .rank-tag.manager { background: var(--main); border-color: var(--mint); color: #fff; }
 .row.user .warn { margin: 12px 0; } .warn .try { font-size: 19px; font-weight: 700; } .warn .btn { margin-top: 12px; color: #fff; border-color: #FF9687; } .warn .chips { margin-top: 10px; } .tries { margin-top: 10px; } .tries p { margin-top: 4px; }
 .alert.knock, .tile.knock { background: #7A1D16; border: 2px solid #FF9687; color: #fff; } .knock small { color: #fff !important; } .knock svg { color: #fff !important; }
+.day-money { margin-top: 10px; padding: 12px 14px; border-radius: 18px; background: var(--faint); font-variant-numeric: tabular-nums; } .day-money p { margin: 0; padding: 3px 0; color: var(--text); overflow-wrap: anywhere; } .day-money .wait { color: var(--dim); font-size: 16px; }
+.day-money .ends { display: flex; justify-content: space-between; gap: 10px; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line); } .day-money .all { color: var(--mint); } .kinds { margin-bottom: 12px; } .kinds button { flex: 1; }
 /* the table of all the workers */
 .sums { width: 100%; margin-top: 10px; border-collapse: collapse; font-variant-numeric: tabular-nums; } .sums th, .sums td { padding: 14px 4px; text-align: start; border-top: 1px solid var(--line); } .sums td { white-space: nowrap; font-size: 17px; }
 .sums thead th { padding-block: 6px; border: 0; color: var(--dim); font-size: 16px; font-weight: 400; } .sums th[scope=row] { width: 34%; overflow-wrap: anywhere; } .sums small { display: block; color: var(--dim); font-weight: 400; }

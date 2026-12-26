@@ -70,7 +70,7 @@ const DEMO_ALL = {
     return { status: 'ok', me: { name: p.name, role: p.role }, now: demoNow(), week, state: shown && state ? state : 'none',
       open: Object.keys(B.weeks).filter((w) => B.weeks[w] === 'open' && w >= weekOf(today())).sort(),
       shifts: shown ? B.shifts.filter((s) => s.week === week).sort((a, b) => (a.day + a.starts).localeCompare(b.day + b.starts)).map((s) => ({ id: s.id, day: s.day, starts: s.starts, ends: s.ends, title: s.title, need: s.need, past: started(s), who: inside(s).map(who) })) : [],
-      ...(p.role === 'dev' ? { dev: { server: NEED_SERVER, stopped: B.stopped, back: B.back, visit: demoNow(), backup: demoNow(), phones: B.devices.filter((y) => y.status === 'ok').map((y) => ({ name: personOf(y.person).name, label: y.label, app: y.app || VERSION - (y.id.length % 2) })) } } : {}),
+      ...(p.role === 'dev' ? { dev: { server: NEED_SERVER, stopped: B.stopped, back: B.back, allow: demoLet(), visit: demoNow(), backup: demoNow(), phones: B.devices.filter((y) => y.status === 'ok').map((y) => ({ name: personOf(y.person).name, role: personOf(y.person).role, label: y.label, app: y.app || VERSION - (y.id.length % 2) })) } } : {}),
       ...(boss ? { groups: B.groups.map((g) => ({ ...g, members: [...g.members] })), people: B.people.filter((x) => x.active).sort((a, b) => RANKS.indexOf(a.role) - RANKS.indexOf(b.role)).map((x) => ({ id: x.id, name: x.name, num: B.people.indexOf(x) + 1, tag: demoTag(x), role: x.role, mine: x.id === p.id, phone: x.role === 'dev' && p.role !== 'dev' ? null : B.devices.findLast((y) => y.person === x.id && y.status === 'ok')?.label || null })) } : {}) };
   },
 };
@@ -83,6 +83,7 @@ function demoRanks() {
   for (const p of B.people) if (!isTop(p.role)) p.role = B.groups.some((g) => g.leader === p.id) ? 'leader' : 'worker';
   for (const g of B.groups) g.members = g.members.filter((id) => personOf(id)?.active && personOf(id).role === 'worker');
 }
+const demoLet = () => B.allow || { all: VERSION, manager: VERSION };
 const DEMO_WORKER = {
   report_add({ p_id, p_text, p_app }, me) { if (!B.reports.some((x) => x.id === p_id)) B.reports.unshift({ id: p_id, person: me.id, text: p_text, app: p_app, at: demoNow(), state: 'new', [me.role]: true }); return { ok: true }; },
   reports(args, me) { const all = isTop(me.role); return { ok: true, all, can: me.role === 'dev', list: B.reports.filter((x) => all || x.person === me.id).map((x) => ({ id: x.id, at: x.at, app: x.app, text: x.text, state: x.state, mine: x.person === me.id, name: all ? personOf(x.person).name : null, role: all ? personOf(x.person).role : null, fresh: all && !x[me.role] })) }; },
@@ -94,6 +95,11 @@ const DEMO_WORKER = {
     return { ok: true, role: me.role, month: `${m}-01`, viewers: B.groups.filter((g) => g.leader && g.hours && g.members.includes(me.id)).map((g) => ({ name: personOf(g.leader).name, hours: true, wages: g.wages })),
       rows: B.hours.filter((x) => x.day.startsWith(m) && (boss || x.person === me.id || hours.has(x.person))).sort((a, b) => a.day.localeCompare(b.day)).map(({ source, ...x }) => ({ id: source, ...x, mine: x.person === me.id, ...(boss || x.person === me.id || wages.has(x.person) ? {} : { rate: null, tip: null }) })),
       tips: boss ? B.tips.filter((t) => t.day.startsWith(m) && t.amount) : [] };
+  },
+  /* The same for any dates. A leader gets only their own here. */
+  span({ p_from, p_to }, me) {
+    const boss = isTop(me.role), now = (x) => x.day >= p_from && x.day <= p_to;
+    return { ok: true, role: me.role, from: p_from, to: p_to, viewers: DEMO_WORKER.pay({ p_month: p_from }, me).viewers, rows: B.hours.filter((x) => now(x) && (boss || x.person === me.id)).sort((a, b) => a.day.localeCompare(b.day)).map(({ source, ...x }) => ({ id: source, ...x, mine: x.person === me.id })), tips: boss ? B.tips.filter((t) => now(t) && t.amount) : [] };
   },
   team({ p_week }, me) {
     const groups = B.groups.filter((g) => isTop(me.role) || g.leader === me.id), can = isTop(me.role) ? new Set(groups.flatMap((g) => g.members)) : demoLed(me, 'shifts');
@@ -226,6 +232,7 @@ const DEMO_DEV = {
   watch() { return { ok: true, people: B.people.filter((p) => p.active).map((p) => { const y = B.devices.findLast((x) => x.person === p.id && x.status === 'ok') || B.devices.findLast((x) => x.person === p.id); return { id: p.id, app: y ? y.app || VERSION - (B.people.indexOf(p) % 4 === 3 ? 1 : 0) : null, on: y?.status === 'ok', seen: y ? demoNow() : null, until: 1, knocks: B.knocks.filter((k) => k.person === p.id).map(({ person, ...k }) => k) }; }) }; },
   watch_seen({ p_person }) { for (const k of B.knocks) if (k.person === p_person) k.fresh = false; demoHot(); return { ok: true }; },
   power({ p_stop, p_back = null }) { B.stopped = p_stop; B.back = p_stop ? p_back : null; return { ok: true, stopped: p_stop, back: B.back }; },
+  allow({ p_who, p_version }) { B.allow = p_who === 'all' ? { all: p_version, manager: p_version } : { all: demoLet().all, manager: Math.max(p_version, demoLet().all) }; return { ok: true, ...B.allow }; },
   report_state({ p_id, p_state }) { const x = B.reports.find((r) => r.id === p_id); if (!x) return { error: 'gone' }; x.state = p_state; return { ok: true }; },
   manager_set({ p_person, p_code }) {
     const p = personOf(p_person); if (!p?.active) return { error: 'gone' };
@@ -388,7 +395,7 @@ async function demoAllowed() {
 /* One press, and nothing is left: the people, the shifts, the wages, and the pretend server itself. */
 function demoWipe() {
   clearInterval(B.timer); FAKE.clear(); state = blank(); newsBox.el = null;
-  Object.assign(B, { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], places: [], reports: [], knocks: [], back: null, mine: {}, stopped: false, news: [], last: {}, asking: null, gone: true });
+  Object.assign(B, { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], places: [], reports: [], knocks: [], back: null, mine: {}, stopped: false, news: [], last: {}, asking: null, allow: null, gone: true });
   T.turn++; T.data = null; T.week = null; T.note = ''; T.offline = '';
   layers.splice(1); draw(); window.scrollTo(0, 0); sync();
 }

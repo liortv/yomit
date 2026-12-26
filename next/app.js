@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 23;
+const VERSION = 24;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -347,7 +347,7 @@ function homeScreen() {
     h('div', { class: 'tiles' },
       tile('משמרת חדשה', 'לרשום מי עבד, כמה שעות וכמה טיפ', 'plus', () => { month = now.slice(0, 7); openShift(null); }, 'wide main'),
       tile('משמרות ושעות', 'משמרות שנרשמו, סיכום חודשי והעברה לשרת', 'days', openHours, 'wide'),
-      teamOn() && topPhone() ? tile('סיכום עובדים', 'שעות, שכר וטיפים של כל עובד, לפי חודש', 'sum', async () => { openTeam(); await loadTeam(); if (isBoss()) openPay(); }, 'wide') : null,
+      teamOn() && topPhone() ? tile('סיכום עובדים', 'שעות, שכר וטיפים של כל עובד, לפי שבוע או חודש', 'sum', async () => { openTeam(); await loadTeam(); if (isBoss()) openPay(); }, 'wide') : null,
       teamOn() ? tile('סידור עבודה', 'מי עובד מתי, ומי לקח איזו משמרת', 'team', openTeam, 'wide') : null,
       tile('הגדרות', 'גיבוי, סיסמה, התקנה והתנתקות', 'more', show('more'), 'wide')),
     checksBanner(), backupBanner(), reportTile()];
@@ -430,7 +430,7 @@ const monthBar = () => h('div', { class: 'month glass' },
   h('button', { 'aria-label': 'החודש הקודם', onclick: () => { month = moveMonth(month, -1); draw(); } }, icon('right')),
   h('strong', { 'aria-live': 'polite' }, monthName(month)),
   h('button', { 'aria-label': 'החודש הבא', onclick: () => { month = moveMonth(month, 1); draw(); } }, icon('left')));
-const hero = (t) => h('section', { class: 'hero glass' }, h('span', {}, 'סך הכל בחודש'), h('strong', {}, money(t.all)),
+const hero = (t, name = 'סך הכל בחודש') => h('section', { class: 'hero glass' }, h('span', {}, name), h('strong', {}, money(t.all)),
   h('div', { class: 'split' },
     h('div', {}, h('span', {}, 'שעות'), h('b', {}, clock(t.min))),
     h('div', {}, h('span', {}, 'עבודה'), h('b', {}, money(t.wages))),

@@ -10,20 +10,26 @@ const payTotal = (rows, tips) => { const wages = rows.reduce((n, r) => n + wageO
 const tipsOf = (rows) => rows.reduce((n, r) => n + (r.tip || 0), 0);
 
 /* ---------- seeing ---------- */
-function openPay() {
+/* who: only this worker, from the list of the users. */
+function openPay(who) {
   let m = today().slice(0, 7), turn = 0;
   const box = h('div', {}), boss = isBoss();
   const load = async () => {
     const mine = ++turn, r = await call('pay', { p_token: teamToken(), p_month: `${m}-01` });
     if (mine !== turn || !win.el.isConnected) return;
     box.replaceChildren(h('div', { class: 'month glass' }, h('button', { 'aria-label': 'החודש הקודם', onclick: () => { m = moveMonth(m, -1); load(); } }, icon('right')), h('strong', { 'aria-live': 'polite' }, monthName(m)), h('button', { 'aria-label': 'החודש הבא', onclick: () => { m = moveMonth(m, 1); load(); } }, icon('left'))),
-      ...(r.error ? [h('p', { class: 'error' }, r.error === 'out' ? 'הטלפון הזה לא מחובר לסידור.' : why(r.error)), h('button', { class: 'btn', onclick: load }, 'לנסות שוב')] : isTop(r.role) ? everyone(r, load) : myself({ ...r, rows: r.rows.filter((x) => x.mine) })).filter(Boolean));
+      ...(r.error ? [h('p', { class: 'error' }, r.error === 'out' ? 'הטלפון הזה לא מחובר לסידור.' : why(r.error)), h('button', { class: 'btn', onclick: load }, 'לנסות שוב')] : who ? onePerson(r, who, m) : isTop(r.role) ? everyone(r, load) : myself({ ...r, rows: r.rows.filter((x) => x.mine) })).filter(Boolean));
   };
-  const win = sheet(boss ? 'שעות ושכר של כולם' : 'השעות והשכר שלי', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  const win = sheet(who ? nameTag(who) : boss ? 'שעות ושכר של כולם' : 'השעות והשכר שלי', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
   box.append(h('p', {}, 'טוען...')); load();
 }
 const payLine = (r) => h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, dayName(r.day)), h('strong', {}, money(wageOf(r) + (r.tip || 0)))),
   h('div', {}, [r.place, `${clock(r.min)} שעות`, r.rate === null ? '' : `${money(r.rate)} לשעה`].filter(Boolean).join(', ')), r.tip ? h('div', {}, `כולל טיפ ${money(r.tip)}`) : null);
+function onePerson(r, who, m) {
+  const rows = r.rows.filter((x) => x.person === who.id), wait = r.tips.some((t) => rows.some((x) => x.shift === t.shift && x.tip === null));
+  if (!rows.length) return [h('section', { class: 'empty' }, h('h2', {}, `אין משמרות ב${monthName(m)}`), h('p', {}, 'כאן מופיע מה שכבר בשרת.'))];
+  return [hero(payTotal(rows, tipsOf(rows))), h('p', {}, `${nShifts(new Set(rows.map((x) => x.shift)).size)}.${wait ? ' יש כאן ימים עם טיפ שעוד לא חולק, והוא לא נספר למעלה.' : ''}`), h('section', { class: 'card glass' }, rows.map(payLine))];
+}
 function myself(r) {
   if (!r.rows.length) return [h('section', { class: 'empty' }, h('h2', {}, 'אין שעות רשומות בחודש הזה'), h('p', {}, 'השעות מופיעות כאן אחרי שהמנהל מעביר אותן.'))];
   return [hero(payTotal(r.rows, tipsOf(r.rows))), h('p', {}, `רואים את זה: אתה, המנהל והמתכנת.${r.viewers.map((v) => ` ראש הצוות ${v.name} רואה את השעות${v.wages ? ' והשכר' : ', בלי השכר'}.`).join('')}`), h('section', { class: 'card glass' }, r.rows.map(payLine))];
@@ -31,7 +37,7 @@ function myself(r) {
 function everyone(r, again) {
   const by = new Map();
   for (const x of r.rows) { const k = x.person || `name ${x.name}`; by.set(k, [...(by.get(k) || []), x]); }
-  const nameOf = (k, rows) => T.data?.people?.find((p) => p.id === k)?.name || rows.at(-1).name || 'בלי שם';
+  const nameOf = (k, rows) => { const p = T.data?.people?.find((x) => x.id === k); return p ? nameTag(p) : rows.at(-1).name || 'בלי שם'; };
   const pool = r.tips.reduce((n, t) => n + t.amount, 0), given = tipsOf(r.rows);
   const open = r.tips.filter((t) => r.rows.some((x) => x.shift === t.shift && x.tip === null));
   if (!r.rows.length && !r.tips.length) return [h('section', { class: 'empty' }, h('h2', {}, 'אין שעות בחודש הזה'), h('p', {}, 'כאן מופיע מה שהעברת לשרת.'))];
@@ -86,10 +92,12 @@ function splitTip(t, rows, again) {
 const kept = (key) => { try { const x = JSON.parse(read(key)); return x && typeof x === 'object' ? x : {}; } catch { return {}; } };
 /* What this phone already sent. Another server starts from the beginning. */
 const sentNow = () => { const s = kept(KEY_SENT); return s.at === SERVER.url && s.rows && s.tips ? s : { at: SERVER.url, rows: {}, tips: {} }; };
-/* Which person in the schedule each worker on the phone is. The same name is connected by itself, and it is shown before anything is sent. */
+/* Which person in the schedule each worker on the phone is. The same name is connected by itself, only when there is just one like it on both
+   sides, and it is shown before anything is sent. */
 function whoIs() {
   const map = kept(KEY_SENTMAP), list = serverPeople(), out = {};
-  for (const w of state.workers) out[w.id] = map[w.id] === '' ? '' : list.find((p) => p.id === map[w.id])?.id || list.find((p) => p.name.toLowerCase() === w.name.toLowerCase())?.id || '';
+  const byName = (w) => { const l = list.filter((p) => sameName(p.name, w.name)); return l.length === 1 && state.workers.filter((x) => !x.gone && sameName(x.name, w.name)).length < 2 ? l[0].id : ''; };
+  for (const w of state.workers) out[w.id] = map[w.id] === '' ? '' : list.find((p) => p.id === map[w.id])?.id || byName(w);
   return out;
 }
 function toSend(map = whoIs()) {
@@ -98,7 +106,7 @@ function toSend(map = whoIs()) {
   const before = (src) => { try { const id = JSON.parse(sent.rows[src]).person; return id && !there.has(id) ? id : null; } catch { return null; } };
   for (const s of state.shifts) {
     const place = s.placeId ? placeName(s.placeId) : '';
-    for (const r of s.rows) rows[`${s.id}/${r.id}`] = { source: `${s.id}/${r.id}`, shift: s.id, person: map[r.workerId] || before(`${s.id}/${r.id}`), name: r.workerId ? workerName(r.workerId) : '', place, day: s.date, min: r.min, rate: Math.round(r.rate * 100) };
+    for (const r of s.rows) rows[`${s.id}/${r.id}`] = { source: `${s.id}/${r.id}`, shift: s.id, person: map[r.workerId] || before(`${s.id}/${r.id}`), name: r.workerId ? worker(r.workerId)?.name || 'בלי שם' : '', place, day: s.date, min: r.min, rate: Math.round(r.rate * 100) };
     if (s.tip) tips[s.id] = { shift: s.id, day: s.date, place, amount: Math.round(s.tip * 100) };
   }
   /* Only what this phone sent and is no longer on it. An empty phone never deletes anything on the server. */
@@ -135,9 +143,9 @@ function openSend() {
       T.data.me.role === 'dev' && !DEMO ? h('div', { class: 'check' }, h('p', {}, 'זה מעביר את מה שנרשם בטלפון שלך. אם אותן משמרות רשומות גם בטלפון של המנהל, העבר רק מאחד מהם.')) : null,
       h('section', { class: 'card glass' }, h('h2', {}, 'מה יעבור'), line('משמרות', '', String(job.shifts)), line('שעות', '', clock(t.min)), line('שכר', '', money(t.wages)), line('טיפים', '', money(t.tips)), job.gone ? line('יימחקו מהשרת', 'מחקת אותן בטלפון', String(job.gone)) : null),
       h('section', { class: 'card glass' }, h('h2', {}, 'מי זה מי'), h('p', {}, 'כל עובד יראה רק את השעות והשכר שמחוברים אליו. בדוק שהשמות נכונים.'), used.map((w) => {
-        const pick = h('select', { id: `who-${w.id}`, onchange: () => { map[w.id] = pick.value; write(KEY_SENTMAP, JSON.stringify(map)); fill(); } }, h('option', { value: '' }, 'לא מחובר (העובדים לא יראו)'), T.data.people.map((p) => h('option', { value: p.id }, p.mine ? `${p.name} (אתה)` : p.name)));
-        pick.value = map[w.id]; return h('div', {}, h('label', { for: `who-${w.id}` }, `${w.name} בטלפון הוא:`), pick);
-      }), alone ? h('p', {}, 'חסר שם? הוסף קודם את העובד ב"הוספת עובד חדש". אפשר גם להעביר עכשיו ולחבר אחר כך.') : null),
+        const pick = h('select', { id: `who-${w.id}`, onchange: () => { map[w.id] = pick.value; write(KEY_SENTMAP, JSON.stringify(map)); fill(); } }, h('option', { value: '' }, 'לא מחובר (העובדים לא יראו)'), T.data.people.map((p) => h('option', { value: p.id }, p.mine ? `${p.name} (אתה)` : nameTag(p))));
+        pick.value = map[w.id]; return h('div', {}, h('label', { for: `who-${w.id}` }, `${workerLabel(w)} בטלפון הוא:`), pick);
+      }), alone ? h('p', {}, 'חסר שם? הוסף קודם את העובד ב"הוסף עובד". אפשר גם להעביר עכשיו ולחבר אחר כך.') : null),
       checks ? h('div', { class: 'check' }, h('span', { class: 'tag' }, 'לבדוק'), h('p', {}, `יש ${checks} דברים שעוד מסומנים "לבדוק". אפשר להעביר ולתקן אחר כך: תיקון בטלפון יחכה כאן לאישור.`)) : null,
       error, h('button', { class: 'btn primary big', onclick: async (e) => {
         const b = e.currentTarget; b.disabled = true; error.textContent = ''; write(KEY_SENTMAP, JSON.stringify(map));
@@ -148,6 +156,68 @@ function openSend() {
   };
   const win = sheet('העברת שעות ושכר לשרת', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'לא עכשיו')));
   fill();
+}
+
+/* ---------- shifts that were typed from the list on paper ---------- */
+/* They wait on the server, only for the manager and the dev. This puts them on the phone too, once. What was changed by hand on this phone stays
+   as it is, and only gets a sign "to check". What was deleted here does not come back. Nothing is ever deleted by this. */
+const KEY_PREPARED = 'yomit.prepared';
+async function takePrepared() {
+  if (DEMO || !ready || T.taking || T.prepared === teamToken() || Date.now() < (T.takeAt || 0) || !isTop(myRole()) || document.querySelector('dialog[open]') || read(KEY_DRAFT)) return;
+  T.taking = true; T.takeAt = Date.now() + 15000;
+  try {
+    const token = teamToken(), r = await call('prepared', { p_token: token });
+    if (['old', 'trial'].includes(r.error)) T.prepared = token;
+    if (r.error || token !== teamToken()) return;
+    const wait = r.list.filter((b) => !kept(KEY_PREPARED)[b.id]); let n = 0;
+    if (wait.length) {
+      await loadTeam(); /* who is on the server now */
+      if (T.offline || token !== teamToken() || document.querySelector('dialog[open]') || read(KEY_DRAFT)) return;
+      for (const b of wait) { const x = await takeBox(b, r); if (x === null) return; n += x; write(KEY_PREPARED, JSON.stringify({ ...kept(KEY_PREPARED), [b.id]: today() })); }
+    }
+    T.prepared = token;
+    if (n) { if (!document.querySelector('dialog[open]')) draw(true); toast(`${nShifts(n)} עודכנו לפי הרשימה. מה שלא ברור מסומן "לבדוק"`); }
+  } finally { T.taking = false; }
+}
+async function takeBox(b, there) {
+  /* One more copy of what was here, which nothing deletes. */
+  if (!isEmpty(state) && known) await copies('readwrite', (s) => s.put({ saved: Date.now(), shifts: state.shifts.length, text: known }, `before-${b.id}`)).catch(() => {});
+  const next = JSON.parse(JSON.stringify(state)), map = kept(KEY_SENTMAP), to = {}, known1 = new Set(serverPeople().map((p) => p.id)); let n = 0;
+  for (const w of b.workers) {
+    let here = next.workers.find((x) => x.id === w.id) || next.workers.find((x) => !x.gone && sameName(x.name, w.name));
+    if (!here) { here = { id: w.id, name: w.name, rate: w.rate, gone: false }; next.workers.push(here); } else if (w.was && here.name === w.was) here.name = w.name;
+    to[w.id] = here.id; if (!known1.has(map[here.id])) map[here.id] = w.person;
+  }
+  let spot = next.places.find((x) => x.id === b.place.id) || next.places.find((x) => !x.gone && sameName(x.name, b.place.name));
+  if (!spot) { spot = { id: b.place.id, name: b.place.name, note: b.place.note, gone: false, checks: [] }; next.places.push(spot); }
+  spot.checks = spot.checks.filter((c) => !b.place.answered.includes(c.id));
+  const core = (date, tip, rows) => JSON.stringify([date, tip, rows.map((r) => [r.id, r.workerId, r.min, r.rate])]), look = (s) => core(s.date, s.tip, s.rows);
+  const mine = (rows) => rows.map(([id, w, min, rate]) => ({ id, workerId: w ? to[w] : null, min, rate })), like = (date, rows) => JSON.stringify([date, rows.map((r) => `${r.workerId} ${r.min}`).sort()]);
+  const ids = new Set(b.shifts.map((s) => s.id)), some = next.shifts.some((s) => ids.has(s.id));
+  for (const s of b.shifts) {
+    const rows = mine(s.rows), good = { id: s.id, date: s.date, placeId: spot.id, tip: s.tip, checks: s.checks, rows }, here = next.shifts.find((x) => x.id === s.id);
+    if (here) {
+      const was = s.was, old = core(was.date, was.tip, mine(was.rows)), now = look(here), left = new Set(here.checks.map((c) => c.id));
+      /* A question that was already answered here is not asked again. */
+      const asks = s.checks.filter((c) => !was.checks.includes(c.id) || left.has(c.id));
+      if (now === old || now === look(good)) { if (now !== look(good)) n++; Object.assign(here, { tip: s.tip, rows, checks: asks }); }
+      else here.checks.push(...asks.filter((c) => !left.has(c.id) && (!c.row || here.rows.some((r) => r.id === c.row))), ...(old === look(good) ? [] : [{ id: `${s.id}list`, kind: 'list', row: null, text: s.text }]));
+      continue;
+    }
+    if (some) continue;
+    const typed1 = next.shifts.findIndex((x) => !ids.has(x.id) && like(x.date, x.rows) === like(s.date, rows) && (x.tip || null) === s.tip);
+    if (typed1 >= 0) next.shifts.splice(typed1, 1);
+    else if (next.shifts.some((x) => x.date === s.date)) good.checks = [...good.checks, { id: `${s.id}two`, kind: 'list', row: null, text: 'ביום הזה כבר הייתה רשומה משמרת אחרת בטלפון. בדוק שזו לא אותה משמרת פעמיים.' }];
+    next.shifts.push(good); n++;
+  }
+  const old = state; state = clean(next); if (!save()) { state = old; return null; }
+  write(KEY_SENTMAP, JSON.stringify(map));
+  /* What is on the server exactly like here was already sent. */
+  const job = toSend(), equal = (x, y) => !!y && Object.keys(x).every((k) => x[k] === y[k]);
+  for (const x of job.rows) if (equal(x, there.rows.find((y) => y.source === x.source))) job.sent.rows[x.source] = JSON.stringify(x);
+  for (const x of job.tips) if (equal(x, there.tips.find((y) => y.shift === x.shift))) job.sent.tips[x.shift] = JSON.stringify(x);
+  write(KEY_SENT, JSON.stringify(job.sent));
+  return n;
 }
 
 /* ---------- the security check ---------- */
@@ -193,6 +263,7 @@ function openCheck() {
       show((await call('manager_set', { p_token: b, p_person: id(NAMES[1]) })).error === 'dev' && (await call('manager_set', { p_token: l, p_person: id(NAMES[2]) })).error === 'dev', 'עובד וראש צוות מנסים להפוך למנהל');
       const denied = async (fn, args, word) => (await Promise.all([b, l].map((t) => call(fn, { p_token: t, ...args })))).every((x) => x.error === word), dev = all.find((p) => p.role === 'dev'), head = all.find((p) => p.role === 'manager');
       show(await denied('users', {}, 'manager'), 'עובד וראש צוות מנסים לראות את כל המשתמשים והקודים');
+      show(await denied('person_add', { p_name: 'בדיקה ד' }, 'manager') && await denied('person_code', { p_person: id(NAMES[0]) }, 'manager') && await denied('prepared', {}, 'manager'), 'עובד וראש צוות מנסים להוסיף משתמש או ליצור קוד');
       show(await denied('watch', {}, 'dev') && (T.data?.me?.role !== 'manager' || (await call('watch', { p_token: boss })).error === 'dev'), 'מי שאינו מתכנת מנסה לראות אזהרות על ניסיונות כניסה');
       show(await denied('release', { p_person: id(NAMES[0]) }, 'manager'), 'עובד וראש צוות מנסים לנתק מכשיר של מישהו אחר');
       show(await denied('power', { p_stop: false }, 'dev'), 'עובד וראש צוות מנסים להפעיל ולעצור את האפליקציה');

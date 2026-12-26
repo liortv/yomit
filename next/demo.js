@@ -19,6 +19,7 @@ const demoCode = (role) => { const abc = isTop(role) ? '23456789abcdefghjklmnpqr
 const demoNow = () => { const d = new Date(); return `${isoOf(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const samePerson = (a, b) => tidy(a, 80).toLowerCase() === tidy(b, 80).toLowerCase();
 const personOf = (id) => B.people.find((p) => p.id === id);
+const demoTag = (p) => (p.active && B.people.some((x) => x !== p && x.active && samePerson(x.name, p.name)) ? B.people.indexOf(p) + 1 : null);
 const inside = (s) => B.picks.filter((k) => k.shift === s.id);
 const started = (s) => `${s.day}T${s.starts}` <= demoNow();
 const span = (s) => { const day = Math.round(Date.UTC(...s.day.split('-').map((x, i) => x - (i === 1 ? 1 : 0))) / 6e4), at = (t) => day + t.slice(0, 2) * 60 + +t.slice(3); return [at(s.starts), at(s.ends) + (s.ends <= s.starts ? 1440 : 0)]; };
@@ -65,12 +66,12 @@ const DEMO_ALL = {
     if (!p?.active || d.status === 'off') return { error: 'out' };
     if (B.stopped && p.role !== 'dev') return { error: 'stopped' };
     d.app = p_app; const boss = isTop(p.role), week = weekOf(p_week || today()), state = B.weeks[week], shown = boss || (state && state !== 'draft');
-    const who = (k) => ({ name: personOf(k.person).name, mine: k.person === p.id, ...(boss ? { id: k.person } : {}) });
+    const who = (k) => ({ name: personOf(k.person).name, tag: demoTag(personOf(k.person)), mine: k.person === p.id, ...(boss ? { id: k.person } : {}) });
     return { status: 'ok', me: { name: p.name, role: p.role }, now: demoNow(), week, state: shown && state ? state : 'none',
       open: Object.keys(B.weeks).filter((w) => B.weeks[w] === 'open' && w >= weekOf(today())).sort(),
       shifts: shown ? B.shifts.filter((s) => s.week === week).sort((a, b) => (a.day + a.starts).localeCompare(b.day + b.starts)).map((s) => ({ id: s.id, day: s.day, starts: s.starts, ends: s.ends, title: s.title, need: s.need, past: started(s), who: inside(s).map(who) })) : [],
       ...(p.role === 'dev' ? { dev: { server: NEED_SERVER, stopped: B.stopped, back: B.back, visit: demoNow(), backup: demoNow(), phones: B.devices.filter((y) => y.status === 'ok').map((y) => ({ name: personOf(y.person).name, label: y.label, app: y.app || VERSION - (y.id.length % 2) })) } } : {}),
-      ...(boss ? { groups: B.groups.map((g) => ({ ...g, members: [...g.members] })), people: B.people.filter((x) => x.active).sort((a, b) => RANKS.indexOf(a.role) - RANKS.indexOf(b.role)).map((x) => ({ id: x.id, name: x.name, role: x.role, mine: x.id === p.id, phone: x.role === 'dev' && p.role !== 'dev' ? null : B.devices.findLast((y) => y.person === x.id && y.status === 'ok')?.label || null })) } : {}) };
+      ...(boss ? { groups: B.groups.map((g) => ({ ...g, members: [...g.members] })), people: B.people.filter((x) => x.active).sort((a, b) => RANKS.indexOf(a.role) - RANKS.indexOf(b.role)).map((x) => ({ id: x.id, name: x.name, num: B.people.indexOf(x) + 1, tag: demoTag(x), role: x.role, mine: x.id === p.id, phone: x.role === 'dev' && p.role !== 'dev' ? null : B.devices.findLast((y) => y.person === x.id && y.status === 'ok')?.label || null })) } : {}) };
   },
 };
 const RANKS = ['dev', 'manager', 'leader', 'worker'];
@@ -139,12 +140,12 @@ const DEMO_BOSS = {
     if (!list.length) return { error: 'empty' };
     B.weeks[p_to] ||= 'draft'; B.shifts.push(...list.map((s) => ({ ...s, id: demoId(), set: false, week: p_to, day: addDays(s.day, days) }))); return { ok: true };
   },
-  person_add({ p_name }) {
+  person_add({ p_name, p_code = true, p_same }) {
     const name = tidy(p_name, 40);
     if (!name) return { error: 'bad' };
-    if (B.people.some((p) => p.active && samePerson(p.name, name))) return { error: 'name' };
-    const p = { id: demoId(), name, role: 'worker', active: true, code: demoCode('worker') };
-    B.people.push(p); return { ok: true, name, code: p.code };
+    if (!p_same && B.people.some((p) => p.active && samePerson(p.name, name))) return { error: 'name' };
+    const p = { id: demoId(), name, role: 'worker', active: true, code: p_code ? demoCode('worker') : null };
+    B.people.push(p); return { ok: true, id: p.id, num: B.people.length, name, ...(p_code ? { code: p.code } : {}) };
   },
   person_name({ p_person, p_name }, me) {
     const p = personOf(p_person), name = tidy(p_name, 40); if (!p?.active) return { error: 'gone' };
@@ -171,7 +172,7 @@ const DEMO_BOSS = {
   users(args, me) {
     const on = B.people.filter((p) => p.active), n = (r) => on.filter((p) => p.role === r).length;
     return { ok: true, role: me.role, count: { dev: n('dev'), manager: n('manager'), leader: n('leader'), worker: n('worker'), all: on.length },
-      people: [...on].sort((a, b) => a.name.localeCompare(b.name)).map((p) => ({ id: p.id, name: p.name, role: p.role, mine: p.id === me.id, code: isTop(p.role) ? null : p.code, phone: p.role === 'dev' && me.role !== 'dev' ? null : B.devices.find((d) => d.person === p.id && d.status === 'ok')?.label || null,
+      people: [...on].sort((a, b) => a.name.localeCompare(b.name)).map((p) => ({ id: p.id, name: p.name, num: B.people.indexOf(p) + 1, tag: demoTag(p), coded: !!p.code, role: p.role, mine: p.id === me.id, code: isTop(p.role) ? null : p.code, phone: p.role === 'dev' && me.role !== 'dev' ? null : B.devices.find((d) => d.person === p.id && d.status === 'ok')?.label || null,
         groups: B.groups.filter((g) => g.leader === p.id || g.members.includes(p.id)).map((g) => ({ name: g.name, leader: personOf(g.leader)?.name || null })) })) };
   },
   release({ p_person }, me) {

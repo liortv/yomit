@@ -18,7 +18,7 @@ Object.assign(WHY, {
   busy: 'המשתמש הזה כבר מחובר במכשיר אחר. צריך להתנתק שם קודם. המכשיר אבד? המנהל או המתכנת יכולים לשחרר אותו.', stopped: 'האפליקציה סגורה זמנית בגלל תקלה טכנית', old: 'השרת עוד לא עודכן. המתכנת צריך להריץ שם את setup.sql.',
   weak: 'הקוד חלש מדי. צריך לפחות 10 סימנים, גם אותיות באנגלית וגם מספרים, ולא אותו סימן שוב ושוב.', short: 'הקוד קצר מדי. צריך לפחות 6 אותיות באנגלית או מספרים.', taken: 'הקוד הזה כבר תפוס. בחר קוד אחר.',
 });
-Object.assign(WHY, { rank: 'אי אפשר לעשות את זה למי שבדרגה הזאת.', dev: 'רק המתכנת יכול לעשות את זה.', much: 'נשלחו הרבה הודעות בשעה האחרונה. נסה שוב מאוחר יותר.', place: 'כבר יש מקום בשם הזה.', noback: 'כבר אי אפשר לעבור לגרסה הזאת. המסך יתעדכן עוד רגע.' });
+Object.assign(WHY, { rank: 'אי אפשר לעשות את זה למי שבדרגה הזאת.', dev: 'רק המתכנת יכול לעשות את זה.', much: 'נשלחו הרבה הודעות בשעה האחרונה. נסה שוב מאוחר יותר.', place: 'כבר יש מקום בשם הזה.', inside: 'העובד הזה כבר רשום במשמרת הזאת.', both: 'שניהם רשומים באותה משמרת.', noback: 'כבר אי אפשר לעבור לגרסה הזאת. המסך יתעדכן עוד רגע.' });
 /* The ranks, from the highest. What each one may do is decided in server/setup.sql, and these are only the names. */
 const RANK = { dev: 'מתכנת', manager: 'מנהל', leader: 'ראש צוות', worker: 'עובד' }, isTop = (role) => role === 'dev' || role === 'manager';
 const why = (e) => WHY[e] || WHY.again;
@@ -136,6 +136,11 @@ async function otherVersion() {
 /* ---------- the app is stopped ---------- */
 /* The server is what stops: from that moment it answers only the dev. Here every open app asks it every two seconds, so the screen changes too. */
 const H = { on: false, el: null, layer: null, box: null, view: 'main', back: undefined, next: 0, busy: false };
+/* Now and then, and only when nothing is open: what was corrected on another phone. */
+async function syncFixes() {
+  if (T.taking || T.syncing || !isTop(myRole()) || Date.now() < (T.fixAt || 0) || document.querySelector('dialog[open]')) return;
+  T.syncing = true; T.fixAt = Date.now() + 120000; try { if (!T.data) await loadTeam(); if (T.data && !T.offline) await takeFixes(); } finally { T.syncing = false; }
+}
 async function askStatus() {
   if (DEMO || !teamOn() || H.busy || document.hidden || Date.now() < H.next) return;
   H.busy = true;
@@ -146,7 +151,7 @@ async function askStatus() {
     halt(r.stopped && !r.open, r.back ?? null);
     if ((r.news || 0) !== T.news || (r.knocks || 0) !== T.knocks) { T.news = r.news || 0; T.knocks = r.knocks || 0; if (showing()) redrawTeam(); else if (ready && tab === 'home' && !document.querySelector('dialog[open]')) draw(true); }
     if (token) flushReports();
-    if (token && r.in) takePrepared();
+    if (token && r.in) takePrepared().then(syncFixes);
     /* The server learns the version of this phone also when only the hours are open. */
     if (token && r.in && T.told !== token) { T.told = token; if (!T.data) call('state', { p_token: token, p_app: VERSION }); }
     if (token && !r.in && !H.on) loadTeam(); /* the phone was released, or there is a new code */
@@ -205,7 +210,7 @@ async function backAgain() {
 /* What each older version does not have, and which parts were changed after it. A part that was not changed probably has the same problem.
    With every new version: add the one before it here, and put its files in old/ (tools/old.ps1). */
 const PAST = [
-  { v: 19, big: false, changed: ['login', 'pay', 'all'], less: 'הטבלה "סיכום עובדים", הכפתורים "צור קוד" ו"החלף קוד", המשמרות של כל עובד ברשימה, ושני עובדים באותו שם' },
+  { v: 19, big: false, changed: ['login', 'pay', 'all'], less: 'הטבלה "סיכום עובדים" והדף של כל עובד עם התיקונים, הכפתורים "צור קוד" ו"החלף קוד" והמשמרות של כל עובד ברשימה' },
   { v: 18, big: false, changed: ['login', 'pay', 'all'], less: 'הכפתורים "צור קוד" ו"החלף קוד", המשמרות של כל עובד ברשימה, הרשימה הנפרדת של הודעות שטופלו, וקוד הניסיון של המתכנת' },
   { v: 17, big: false, changed: ['login', 'all'], less: 'הגרסה שליד כל משתמש, והאזהרה על ניסיון כניסה ממכשיר אחר. את שתיהן רואה רק המתכנת' },
   { v: 16, big: false, changed: ['sidur', 'all'], less: 'הסידור הנקי לפי ימים, הרשימה המשותפת של מקומות העבודה, והכפתור לכתיבת הודעה על תקלה' },
@@ -652,7 +657,7 @@ function workerOf(p) {
   const map = whoIs(), l = state.workers.filter((w) => map[w.id] === p.id);
   return l.find((w) => !w.gone) || state.workers.find((w) => !w.gone && !map[w.id] && !p.tag && sameName(w.name, p.name)) || l[0] || null;
 }
-const notOnPhone = () => serverPeople().filter((p) => !isTop(p.role) && (workerOf(p)?.gone ?? true));
+const notOnPhone = () => serverPeople().filter((p) => p.role !== 'dev' && (workerOf(p)?.gone ?? true));
 /* Writes the wage of a person from the server on this phone, and remembers who it is. Shifts that were already written do not change. */
 function toPhone(p, rate, w = workerOf(p), name = w && !w.gone ? w.name : p.name) {
   const item = w || { id: uid() }, was = { ...item };
@@ -685,18 +690,13 @@ function openAdd(w) {
     const busy = (on) => { b.disabled = on; b.textContent = on ? 'שומר בשרת...' : 'שמירה'; };
     /* Who is who is written down first, so a second worker with the same name never takes the hours of the first. */
     if (onPhone()) write(KEY_SENTMAP, JSON.stringify({ ...Object.fromEntries(Object.entries(whoIs()).filter(([, id]) => id)), ...kept(KEY_SENTMAP) }));
-    const had = new Set(serverPeople().map((p) => p.id)); let same = false;
+    const had = new Set(serverPeople().map((p) => p.id));
     busy(true); let r = await call('person_add', { p_token: teamToken(), p_name: n, p_code: false });
-    if (r.error === 'old') r = await call('person_add', { p_token: teamToken(), p_name: n }); /* a server from before version 17 also makes the code */
-    else if (r.error === 'name') {
-      busy(false); if (!await ask(`כבר יש עובד בשם ${n}`, 'אם זה אדם אחר, אפשר להוסיף גם אותו. ליד כל אחד מהם יופיע מספר עובד, כדי שלא תתבלבל ביניהם.', 'זה אדם אחר, להוסיף')) return;
-      same = true; busy(true); r = await call('person_add', { p_token: teamToken(), p_name: n, p_code: false, p_same: true });
-    }
-    await loadTeam(); busy(false);
+    if (r.error === 'old') r = await call('person_add', { p_token: teamToken(), p_name: n }); /* a server from before version 17 also makes the code */    await loadTeam(); busy(false);
     /* The answer got lost on the way, and the worker is there. */
     if (r.error === 'net' && !T.offline) { const p = serverPeople().find((x) => !had.has(x.id) && sameName(x.name, n)); if (p) r = { ok: true, name: n, id: p.id }; }
-    if (r.error) { error.textContent = r.error === 'net' ? 'אין חיבור לשרת, והעובד לא נוסף. בדוק את האינטרנט ונסה שוב.' : why(r.error); return; }
-    const p = serverPeople().find((x) => x.id === r.id) || find() || { name: r.name }, local = w || (same ? null : workerOf(p) || (onPhone() ? state.workers.find((x) => !x.gone && sameName(x.name, n)) : null));
+    if (r.error) { error.textContent = r.error === 'net' ? 'אין חיבור לשרת, והעובד לא נוסף. בדוק את האינטרנט ונסה שוב.' : r.error === 'name' ? 'כבר יש עובד בשם הזה. אם זה אותו אדם, הוא כבר ברשימה ולא צריך להוסיף אותו. אם זה אדם אחר, הוסף שם משפחה.' : why(r.error); return; }
+    const p = serverPeople().find((x) => x.id === r.id) || find() || { name: r.name }, local = w || workerOf(p) || (onPhone() ? state.workers.find((x) => !x.gone && sameName(x.name, n)) : null);
     const wrote = !onPhone() || toPhone(p, wage, local || null, r.name);
     T.focus = p.id || null; win.close(); if (!T.users) openUsers();
     toast(wrote ? `${r.name} נוסף לרשימה` : `${r.name} נשמר בשרת, אבל השכר לא נשמר בטלפון.`); if (r.code) showCode(r);
@@ -737,15 +737,7 @@ function openUsers() {
   const does = async (fn, args, done) => { const r = await act(fn, args, done); await load(); return r; };
   const change = (p) => {
     const boss = d.role === 'dev', top = isTop(p.role), can = boss || !top, w = workerOf(p);
-    const rename = () => {
-      const field = h('input', { type: 'text', id: 'p-new', maxlength: '40', autocomplete: 'off' }); field.value = p.name;
-      const one = sheet('שינוי שם', h('div', {}, h('label', { for: 'p-new' }, 'כך כולם יראו את השם בסידור'), field, h('button', { class: 'btn primary', onclick: async () => {
-        if (!await does('person_name', { p_person: p.id, p_name: field.value }, 'השם השתנה')) return;
-        /* The same worker on this phone gets the same name. */
-        const n = tidy(field.value, 40); if (w && !w.gone && !state.workers.some((x) => x !== w && !x.gone && sameName(x.name, n))) toPhone(p, w.rate, w, n);
-        one.close(); box.close();
-      } }, 'שמירה'), h('button', { class: 'btn plain', onclick: () => one.close() }, 'ביטול')));
-    };
+    const rename = () => renamePerson(p, () => { box.close(); return load(); });
     const fresh = () => swapCode(p, () => box.close());
     const choose = () => chooseCode(`קוד חדש ל${p.mine ? 'עצמי' : p.name}`, p.mine ? 'הקוד הישן יפסיק לעבוד. המכשיר הזה יישאר מחובר.' : `הקוד הישן יפסיק לעבוד מיד, והמכשיר של ${p.name} יתנתק.`, top, 'שמירת הקוד', async (code) => {
       const r = await call('person_code', { p_token: teamToken(), p_person: p.id, p_code: code }); if (r.error) return r.error;
@@ -763,7 +755,7 @@ function openUsers() {
     };
     const box = sheet(nameTag(p), h('div', {}, h('section', { class: 'card glass' },
       p.code ? menuRow('שליחת הקוד', 'הודעה מוכנה עם הקישור, השם והקוד', () => showCode(p)) : null,
-      menuRow('שינוי שם', 'כך כולם רואים אותו בסידור', rename),
+      menuRow('שנה שם', 'בסידור ובכל המשמרות שלו', rename),
       onPhone() && !top ? menuRow('שכר לשעה', w && !w.gone ? `עכשיו ${money(Math.round(w.rate * 100))} לשעה, למשמרות חדשות` : 'עוד לא נרשם בטלפון הזה', () => openRate(p, () => { box.close(); load(); })) : null,
       can ? menuRow('שחרור מכשיר', p.phone ? `מנתק את ${p.phone}, כדי להיכנס ממכשיר אחר` : 'אין מכשיר רשום', release, '', !p.phone) : null),
       boss || !top ? h('section', { class: 'card glass' }, h('h2', {}, 'קוד'),
@@ -799,7 +791,7 @@ function openUsers() {
       w && !w.gone ? h('div', {}, `${money(Math.round(w.rate * 100))} לשעה`) : null,
       top ? h('small', {}, 'הקוד נעול ולא מוצג לאף אחד.') : p.code ? h('p', { class: 'code', dir: 'ltr' }, niceCode(p.code)) : hasCode(p) ? h('small', {}, 'הקוד יופיע כאן אחרי הכניסה הבאה שלו, או אחרי "החלף קוד".') : h('button', { class: 'btn primary', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; await makeCode(p); b.disabled = false; } }, 'צור קוד', why1('עוד אין לו קוד, והוא לא יכול להיכנס')),
       top || !hasCode(p) ? null : menuRow('החלף קוד', 'הקוד הישן מתבטל, ונוצר קוד חדש', () => swapCode(p), 'more'),
-      top ? null : menuRow('המשמרות והכסף', month1(p), () => openPay(p), 'more'),
+      p.role === 'dev' ? null : menuRow('המשמרות והכסף', month1(p), () => openPay(p, undefined, load), 'more'),
       can || p.mine ? menuRow('עריכה', top ? 'שם, קוד ומכשיר' : 'שם, שכר, קוד, שחרור מכשיר ומחיקה', () => change(p), 'more') : null);
   };
   /* Workers that were added only on this phone, before there was one way to add. */
@@ -861,8 +853,8 @@ function editGroup(g, done) {
 }
 
 /* ---------- the entrance of the dev, and of the manager ---------- */
-const NEED_SERVER = 18; /* the version of setup.sql that this app needs */
-const HISTORY = ['21: סיכום עובדים, טבלה אחת לכל חודש', '20: צור קוד והחלף קוד לכל עובד, המשמרות של כל עובד ברשימה, ותיקונים למשמרות של דצמבר', '19: הודעות שטופלו עוברות לרשימה נפרדת, וקוד ניסיון למתכנת', '18: הגרסה של כל משתמש, ואזהרה על ניסיון כניסה ממכשיר אחר', '17: סידור נקי לפי ימים, מקומות עבודה משותפים, הודעות על תקלות וחזרה זמנית לגרסה קודמת', '16: תפריטים, צבע אחד, מי מחובר עכשיו והודעת גרסה חדשה', '15: כל הניהול במקום אחד, ודרך אחת להוסיף עובד', '14: גרסה חדשה יוצאת קודם רק למתכנת', '13: כל המשתמשים, מכשיר אחד לכל קוד, ועצירת האפליקציה', '12: התנתקות מהחשבון בהגדרות', '11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
+const NEED_SERVER = 19; /* the version of setup.sql that this app needs */
+const HISTORY = ['22: דף לכל עובד, תיקון שם ומשמרת, ואיחוד של שמות כפולים', '21: סיכום עובדים, טבלה אחת לכל חודש', '20: צור קוד והחלף קוד לכל עובד, המשמרות של כל עובד ברשימה, ותיקונים למשמרות של דצמבר', '19: הודעות שטופלו עוברות לרשימה נפרדת, וקוד ניסיון למתכנת', '18: הגרסה של כל משתמש, ואזהרה על ניסיון כניסה ממכשיר אחר', '17: סידור נקי לפי ימים, מקומות עבודה משותפים, הודעות על תקלות וחזרה זמנית לגרסה קודמת', '16: תפריטים, צבע אחד, מי מחובר עכשיו והודעת גרסה חדשה', '15: כל הניהול במקום אחד, ודרך אחת להוסיף עובד', '14: גרסה חדשה יוצאת קודם רק למתכנת', '13: כל המשתמשים, מכשיר אחד לכל קוד, ועצירת האפליקציה', '12: התנתקות מהחשבון בהגדרות', '11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
 /* What everyone has, what waits for the dev, and the way between them. */
 function openVersions() {
   const box = h('div', {}); let live = null, next = null, failed = false;

@@ -140,10 +140,10 @@ const DEMO_BOSS = {
     if (!list.length) return { error: 'empty' };
     B.weeks[p_to] ||= 'draft'; B.shifts.push(...list.map((s) => ({ ...s, id: demoId(), set: false, week: p_to, day: addDays(s.day, days) }))); return { ok: true };
   },
-  person_add({ p_name, p_code = true, p_same }) {
+  person_add({ p_name, p_code = true }) {
     const name = tidy(p_name, 40);
     if (!name) return { error: 'bad' };
-    if (!p_same && B.people.some((p) => p.active && samePerson(p.name, name))) return { error: 'name' };
+    if (B.people.some((p) => p.active && samePerson(p.name, name))) return { error: 'name' };
     const p = { id: demoId(), name, role: 'worker', active: true, code: p_code ? demoCode('worker') : null };
     B.people.push(p); return { ok: true, id: p.id, num: B.people.length, name, ...(p_code ? { code: p.code } : {}) };
   },
@@ -152,8 +152,23 @@ const DEMO_BOSS = {
     if (p.role === 'dev' && me.role !== 'dev') return { error: 'rank' };
     if (!name) return { error: 'bad' };
     if (B.people.some((x) => x !== p && x.active && samePerson(x.name, name))) return { error: 'name' };
-    p.name = name; return { ok: true };
+    p.name = name; for (const x of B.hours) if (x.person === p.id) x.name = name; return { ok: true };
   },
+  person_merge({ p_from, p_to, p_sure }, me) {
+    const f = personOf(p_from), t = personOf(p_to); if (!f?.active || !t?.active) return { error: 'gone' };
+    if (f === t) return { error: 'bad' }; if (isTop(f.role) || (t.role === 'dev' && me.role !== 'dev')) return { error: 'rank' };
+    if (!p_sure && B.hours.some((x) => x.person === f.id && B.hours.some((y) => y.person === t.id && y.shift === x.shift))) return { error: 'both' };
+    let n = 0; for (const x of B.hours) if (x.person === f.id) { x.person = t.id; x.name = t.name; n++; }
+    B.picks = B.picks.filter((k) => k.person !== f.id || !B.picks.some((o) => o.shift === k.shift && o.person === t.id)); for (const k of B.picks) if (k.person === f.id) k.person = t.id;
+    for (const g of B.groups) { if (g.leader === f.id) g.leader = isTop(t.role) ? null : t.id; if (g.members.includes(f.id)) g.members = [...new Set(g.members.map((id) => (id === f.id ? t.id : id)))].filter((id) => !isTop(personOf(id).role)); g.members = g.members.filter((id) => id !== g.leader); }
+    f.active = false; for (const d of B.devices) if (d.person === f.id) d.status = 'off'; demoRanks(); return { ok: true, n, name: t.name };
+  },
+  hour_fix({ p_hour, p_min, p_day, p_person }) {
+    const x = B.hours.find((y) => y.source === p_hour), p = p_person ? personOf(p_person) : null; if (!x || (p_person && !p?.active)) return { error: 'gone' };
+    if (p && p.id !== x.person) { if (B.hours.some((y) => y !== x && y.shift === x.shift && y.person === p.id)) return { error: 'inside' }; x.person = p.id; x.name = p.name; }
+    if (p_min) x.min = p_min; if (p_day) for (const y of [...B.hours, ...B.tips]) if (y.shift === x.shift) y.day = p_day; return { ok: true };
+  },
+  fixes: () => ({ ok: true, merged: {}, names: {}, rows: [] }),
   group_save({ p_id, p_name, p_leader, p_members, p_shifts, p_hours, p_wages }) {
     const name = tidy(p_name, 40); if (!name) return { error: 'bad' };
     if ((p_leader && (!personOf(p_leader)?.active || isTop(personOf(p_leader).role))) || p_members.includes(p_leader) || p_members.some((id) => !personOf(id)?.active || personOf(id).role !== 'worker')) return { error: 'rank' };

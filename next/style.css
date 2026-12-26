@@ -324,3 +324,4 @@ span.state.doing { background: var(--gold); color: #241A00; } span.state.done { 
 .sums button { padding: 0; font: inherit; font-weight: 700; text-align: start; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--mint); } .sums .go { cursor: pointer; } .sums .go:active { background: var(--faint); }
 .sums .rest th { color: var(--dim); font-size: 16px; font-weight: 400; } .sums tfoot th, .sums tfoot td { border-top: 2px solid var(--mint); color: var(--mint); font-weight: 700; }
 @media (max-width: 350px) { .sums th, .sums td { padding-inline: 2px; } .sums td { font-size: 15px; } }
+.time.plain-time { grid-template-columns: 1fr 12px 1fr; } .shift .btn { margin-top: 10px; } .error .btn { margin-top: 10px; }

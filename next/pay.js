@@ -11,8 +11,8 @@ const tipsOf = (rows) => rows.reduce((n, r) => n + (r.tip || 0), 0);
 
 /* ---------- seeing ---------- */
 /* who: only this worker, from the list of the users. */
-function openPay(who) {
-  let m = today().slice(0, 7), turn = 0;
+function openPay(who, month1) {
+  let m = month1 || today().slice(0, 7), turn = 0;
   const box = h('div', {}), boss = isBoss();
   const load = async () => {
     const mine = ++turn, r = await call('pay', { p_token: teamToken(), p_month: `${m}-01` });
@@ -20,33 +20,40 @@ function openPay(who) {
     box.replaceChildren(h('div', { class: 'month glass' }, h('button', { 'aria-label': 'החודש הקודם', onclick: () => { m = moveMonth(m, -1); load(); } }, icon('right')), h('strong', { 'aria-live': 'polite' }, monthName(m)), h('button', { 'aria-label': 'החודש הבא', onclick: () => { m = moveMonth(m, 1); load(); } }, icon('left'))),
       ...(r.error ? [h('p', { class: 'error' }, r.error === 'out' ? 'הטלפון הזה לא מחובר לסידור.' : why(r.error)), h('button', { class: 'btn', onclick: load }, 'לנסות שוב')] : who ? onePerson(r, who, m) : isTop(r.role) ? everyone(r, load) : myself({ ...r, rows: r.rows.filter((x) => x.mine) })).filter(Boolean));
   };
-  const win = sheet(who ? nameTag(who) : boss ? 'שעות ושכר של כולם' : 'השעות והשכר שלי', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  const win = sheet(who ? nameTag(who) : boss ? 'סיכום עובדים' : 'השעות והשכר שלי', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
   box.append(h('p', {}, 'טוען...')); load();
 }
-const payLine = (r) => h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, dayName(r.day)), h('strong', {}, money(wageOf(r) + (r.tip || 0)))),
-  h('div', {}, [r.place, `${clock(r.min)} שעות`, r.rate === null ? '' : `${money(r.rate)} לשעה`].filter(Boolean).join(', ')), r.tip ? h('div', {}, `כולל טיפ ${money(r.tip)}`) : null);
+/* tip: the tip of that whole day, while nobody has divided it yet. */
+const payLine = (r, tip) => h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, dayName(r.day)), h('strong', {}, money(wageOf(r) + (r.tip || 0)))),
+  h('div', {}, [r.place, `${clock(r.min)} שעות`, r.rate === null ? '' : `${money(r.rate)} לשעה`].filter(Boolean).join(', ')), r.tip ? h('div', {}, `כולל טיפ ${money(r.tip)}`) : tip > 0 && r.tip === null ? h('div', {}, `באותו יום היה טיפ ${money(tip)} לכולם, ועוד לא חולק`) : null);
 function onePerson(r, who, m) {
-  const rows = r.rows.filter((x) => x.person === who.id), wait = r.tips.some((t) => rows.some((x) => x.shift === t.shift && x.tip === null));
+  const rows = r.rows.filter((x) => (who.only ? (x.person || `name ${x.name}`) === who.only : x.person === who.id)), wait = r.tips.some((t) => rows.some((x) => x.shift === t.shift && x.tip === null));
   if (!rows.length) return [h('section', { class: 'empty' }, h('h2', {}, `אין משמרות ב${monthName(m)}`), h('p', {}, 'כאן מופיע מה שכבר בשרת.'))];
-  return [hero(payTotal(rows, tipsOf(rows))), h('p', {}, `${nShifts(new Set(rows.map((x) => x.shift)).size)}.${wait ? ' יש כאן ימים עם טיפ שעוד לא חולק, והוא לא נספר למעלה.' : ''}`), h('section', { class: 'card glass' }, rows.map(payLine))];
+  return [hero(payTotal(rows, tipsOf(rows))), h('p', {}, `${nShifts(new Set(rows.map((x) => x.shift)).size)}.${wait ? ' יש כאן ימים עם טיפ שעוד לא חולק, והוא לא נספר למעלה.' : ''}`), h('section', { class: 'card glass' }, rows.map((x) => payLine(x, r.tips.find((t) => t.shift === x.shift)?.amount)))];
 }
 function myself(r) {
   if (!r.rows.length) return [h('section', { class: 'empty' }, h('h2', {}, 'אין שעות רשומות בחודש הזה'), h('p', {}, 'השעות מופיעות כאן אחרי שהמנהל מעביר אותן.'))];
-  return [hero(payTotal(r.rows, tipsOf(r.rows))), h('p', {}, `רואים את זה: אתה, המנהל והמתכנת.${r.viewers.map((v) => ` ראש הצוות ${v.name} רואה את השעות${v.wages ? ' והשכר' : ', בלי השכר'}.`).join('')}`), h('section', { class: 'card glass' }, r.rows.map(payLine))];
+  return [hero(payTotal(r.rows, tipsOf(r.rows))), h('p', {}, `רואים את זה: אתה, המנהל והמתכנת.${r.viewers.map((v) => ` ראש הצוות ${v.name} רואה את השעות${v.wages ? ' והשכר' : ', בלי השכר'}.`).join('')}`), h('section', { class: 'card glass' }, r.rows.map((x) => payLine(x)))];
 }
+/* The table of all the workers, for the manager and the dev: one line for each, also for whoever did not work this month. Every column adds up
+   to the last line, so tips that nobody has divided yet have a line of their own. */
 function everyone(r, again) {
-  const by = new Map();
+  const by = new Map((T.data?.people || []).filter((p) => !isTop(p.role)).map((p) => [p.id, []])), m = r.month.slice(0, 7);
   for (const x of r.rows) { const k = x.person || `name ${x.name}`; by.set(k, [...(by.get(k) || []), x]); }
-  const nameOf = (k, rows) => { const p = T.data?.people?.find((x) => x.id === k); return p ? nameTag(p) : rows.at(-1).name || 'בלי שם'; };
-  const pool = r.tips.reduce((n, t) => n + t.amount, 0), given = tipsOf(r.rows);
+  const personOf1 = (k) => T.data?.people?.find((x) => x.id === k), nameOf = (k, rows) => { const p = personOf1(k); return p ? nameTag(p) : rows.at(-1).name || 'בלי שם'; };
+  const pool = r.tips.reduce((n, t) => n + t.amount, 0), given = tipsOf(r.rows), all = payTotal(r.rows, pool);
   const open = r.tips.filter((t) => r.rows.some((x) => x.shift === t.shift && x.tip === null));
-  if (!r.rows.length && !r.tips.length) return [h('section', { class: 'empty' }, h('h2', {}, 'אין שעות בחודש הזה'), h('p', {}, 'כאן מופיע מה שהעברת לשרת.'))];
-  return [hero(payTotal(r.rows, pool)),
-    open.length ? h('section', { class: 'card glass alert-box' }, h('h2', {}, 'טיפים שעוד לא חולקו'), h('p', {}, 'כל עובד יראה את החלק שלו רק אחרי שתחלק.'), open.map((t) => h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, dayName(t.day)), h('strong', {}, money(t.amount))), t.place ? h('div', {}, t.place) : null, h('button', { class: 'btn', onclick: () => splitTip(t, r.rows.filter((x) => x.shift === t.shift), again) }, 'לחלק את הטיפ', why1('כמה כל עובד מקבל'))))) : null,
-    h('section', { class: 'card glass' }, h('h2', {}, 'לפי עובד'), h('p', {}, 'לחץ על שם כדי לראות כל יום.'), [...by].map(([k, rows]) => [k, rows, payTotal(rows, tipsOf(rows))]).sort((a, b) => b[2].all - a[2].all).map(([k, rows, t]) => h('button', { class: 'shift', onclick: () => {
-      const win = sheet(nameOf(k, rows), h('div', {}, h('p', {}, monthName(r.month.slice(0, 7))), hero(t), h('section', { class: 'card glass' }, rows.map(payLine)), h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
-    } }, h('div', { class: 'top' }, h('b', {}, nameOf(k, rows)), h('strong', {}, money(t.all))), h('div', {}, `${clock(t.min)} שעות, עבודה ${money(t.wages)}, טיפים ${money(t.tips)}`), String(k).startsWith('name ') ? h('small', {}, 'לא מחובר לעובד בסידור.') : null)),
-    pool > given ? line('טיפים שלא חולקו', '', money(pool - given)) : null)];
+  if (!by.size && !r.tips.length) return [h('section', { class: 'empty' }, h('h2', {}, 'עוד אין עובדים'), h('p', {}, 'מוסיפים עובד ב"עובדים", עם "הוסף עובד".'))];
+  const list = [...by].map(([k, rows]) => [k, rows, payTotal(rows, tipsOf(rows))]).sort((a, b) => b[2].min - a[2].min || nameOf(a[0], a[1]).localeCompare(nameOf(b[0], b[1]), 'he'));
+  const see = (k, rows) => openPay(personOf1(k) || { id: null, name: nameOf(k, rows), only: k }, m);
+  const cells = (t) => [h('td', {}, clock(t.min)), h('td', {}, money(t.wages)), h('td', {}, money(t.tips))];
+  return [hero(all),
+    h('section', { class: 'card glass' }, h('p', {}, 'לחץ על עובד כדי לראות את כל המשמרות שלו.'), h('table', { class: 'sums' },
+      h('thead', {}, h('tr', {}, ['עובד', 'שעות', 'שכר', 'טיפים'].map((x) => h('th', { scope: 'col' }, x)))),
+      h('tbody', {}, list.map(([k, rows, t]) => h('tr', { class: 'go', onclick: () => see(k, rows) }, h('th', { scope: 'row' }, h('button', {}, nameOf(k, rows)), personOf1(k) || !String(k).startsWith('name ') ? null : h('small', {}, 'לא מחובר לעובד')), cells(t))),
+        pool > given ? h('tr', { class: 'rest' }, h('th', { scope: 'row' }, 'טיפים שעוד לא חולקו'), h('td', {}), h('td', {}), h('td', {}, money(pool - given))) : null),
+      h('tfoot', {}, h('tr', {}, h('th', { scope: 'row' }, 'סה"כ'), cells(all))))),
+    open.length ? h('section', { class: 'card glass alert-box' }, h('h2', {}, 'טיפים שעוד לא חולקו'), h('p', {}, 'הטיפ נכנס לשורה של העובד רק אחרי שמחלקים אותו.'), open.map((t) => h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, dayName(t.day)), h('strong', {}, money(t.amount))), t.place ? h('div', {}, t.place) : null, h('button', { class: 'btn', onclick: () => splitTip(t, r.rows.filter((x) => x.shift === t.shift), again) }, 'לחלק את הטיפ', why1('כמה כל עובד מקבל'))))) : null];
 }
 /* What a leader sees about the group. The server sends only what the manager allowed, so what is missing here is not on this phone at all. */
 function openGroup() {

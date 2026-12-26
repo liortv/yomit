@@ -318,3 +318,9 @@ span.state.doing { background: var(--gold); color: #241A00; } span.state.done { 
 .rank-tag { margin-inline-start: auto; background: var(--faint); border: 1px solid var(--edge); } .rank-tag.dev, .rank-tag.manager { background: var(--main); border-color: var(--mint); color: #fff; }
 .row.user .warn { margin: 12px 0; } .warn .try { font-size: 19px; font-weight: 700; } .warn .btn { margin-top: 12px; color: #fff; border-color: #FF9687; } .warn .chips { margin-top: 10px; } .tries { margin-top: 10px; } .tries p { margin-top: 4px; }
 .alert.knock, .tile.knock { background: #7A1D16; border: 2px solid #FF9687; color: #fff; } .knock small { color: #fff !important; } .knock svg { color: #fff !important; }
+/* the table of all the workers */
+.sums { width: 100%; margin-top: 10px; border-collapse: collapse; font-variant-numeric: tabular-nums; } .sums th, .sums td { padding: 14px 4px; text-align: start; border-top: 1px solid var(--line); } .sums td { white-space: nowrap; font-size: 17px; }
+.sums thead th { padding-block: 6px; border: 0; color: var(--dim); font-size: 16px; font-weight: 400; } .sums th[scope=row] { width: 34%; overflow-wrap: anywhere; } .sums small { display: block; color: var(--dim); font-weight: 400; }
+.sums button { padding: 0; font: inherit; font-weight: 700; text-align: start; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--mint); } .sums .go { cursor: pointer; } .sums .go:active { background: var(--faint); }
+.sums .rest th { color: var(--dim); font-size: 16px; font-weight: 400; } .sums tfoot th, .sums tfoot td { border-top: 2px solid var(--mint); color: var(--mint); font-weight: 700; }
+@media (max-width: 350px) { .sums th, .sums td { padding-inline: 2px; } .sums td { font-size: 15px; } }

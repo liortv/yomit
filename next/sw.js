@@ -2,7 +2,7 @@
    The folder next/ holds a version that only the dev has. It keeps its own copy, so neither one touches the files of the other.
    The folder try/ is the second icon of the dev, for the test user, and has its own copy too.
    The folder old/ holds older versions for a day with a problem. They always come from the internet. */
-const NEXT = self.registration.scope.endsWith('/next/'), TRY = self.registration.scope.endsWith('/try/'), CACHE = NEXT ? 'yomitnext-20' : TRY ? 'yomittry-20' : 'yomit-20';
+const NEXT = self.registration.scope.endsWith('/next/'), TRY = self.registration.scope.endsWith('/try/'), CACHE = NEXT ? 'yomitnext-21' : TRY ? 'yomittry-21' : 'yomit-21';
 const FILES = ['./', 'style.css', 'app.js', 'team.js', 'demo.js', 'pay.js', ...(NEXT ? [] : ['manifest.webmanifest']), 'start.json', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-android-192.png', 'icon-android-512.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));

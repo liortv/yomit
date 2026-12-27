@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 19;
+const VERSION = 24;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -193,7 +193,9 @@ const write = (key, value) => { if (DEMO) { if (value === null) FAKE.delete(key)
 
 const worker = (id) => state.workers.find((w) => w.id === id);
 const place = (id) => state.places.find((p) => p.id === id);
-const workerName = (id) => worker(id)?.name || 'בלי שם';
+/* Two workers with the same name are told apart by the number that each one has on the server. */
+const workerLabel = (w) => { if (state.workers.filter((x) => !x.gone && sameName(x.name, w.name)).length < 2) return w.name; const id = whoIs()[w.id], n = serverPeople().find((p) => p.id === id)?.num; return n ? `${w.name} (עובד ${n})` : w.name; };
+const workerName = (id) => { const w = worker(id); return w ? workerLabel(w) : 'בלי שם'; };
 const placeName = (id) => place(id)?.name || 'בלי מקום';
 
 function sums(shifts) {
@@ -345,10 +347,12 @@ function homeScreen() {
     h('div', { class: 'tiles' },
       tile('משמרת חדשה', 'לרשום מי עבד, כמה שעות וכמה טיפ', 'plus', () => { month = now.slice(0, 7); openShift(null); }, 'wide main'),
       tile('משמרות ושעות', 'משמרות שנרשמו, סיכום חודשי והעברה לשרת', 'days', openHours, 'wide'),
-      teamOn() ? tile('סידור עבודה', 'מי עובד מתי, ושעות ושכר של כולם', 'team', openTeam, 'wide') : null,
+      teamOn() && topPhone() ? tile('סיכום עובדים', 'שעות, שכר וטיפים של כל עובד, לפי שבוע או חודש', 'sum', async () => { openTeam(); await loadTeam(); if (isBoss()) openPay(); }, 'wide') : null,
+      teamOn() ? tile('סידור עבודה', 'מי עובד מתי, ומי לקח איזו משמרת', 'team', openTeam, 'wide') : null,
       tile('הגדרות', 'גיבוי, סיסמה, התקנה והתנתקות', 'more', show('more'), 'wide')),
     checksBanner(), backupBanner(), reportTile()];
 }
+const topPhone = () => { bossPhone(); return isBoss(); };
 const bossPhone = () => { try { const d = JSON.parse(read(KEY_TEAMLAST)).data; T.data ||= d; return d.me.role === 'manager'; } catch { return false; } };
 /* Chrome tells us when the app can be installed. The iPhone never does, so there we explain how. */
 function installBanner() {
@@ -426,7 +430,7 @@ const monthBar = () => h('div', { class: 'month glass' },
   h('button', { 'aria-label': 'החודש הקודם', onclick: () => { month = moveMonth(month, -1); draw(); } }, icon('right')),
   h('strong', { 'aria-live': 'polite' }, monthName(month)),
   h('button', { 'aria-label': 'החודש הבא', onclick: () => { month = moveMonth(month, 1); draw(); } }, icon('left')));
-const hero = (t) => h('section', { class: 'hero glass' }, h('span', {}, 'סך הכל בחודש'), h('strong', {}, money(t.all)),
+const hero = (t, name = 'סך הכל בחודש') => h('section', { class: 'hero glass' }, h('span', {}, name), h('strong', {}, money(t.all)),
   h('div', { class: 'split' },
     h('div', {}, h('span', {}, 'שעות'), h('b', {}, clock(t.min))),
     h('div', {}, h('span', {}, 'עבודה'), h('b', {}, money(t.wages))),
@@ -591,7 +595,7 @@ function openShift(shift, unsaved, start = {}) {
       if (had && r.workerId) { r.rate = worker(r.workerId).rate; rate.value = r.rate; }
       drawAdders(); show();
     } }, r.workerId ? null : h('option', { value: '' }, 'בחר עובד'),
-    state.workers.filter((w) => !w.gone || w.id === r.workerId).map((w) => h('option', { value: w.id }, w.name)));
+    state.workers.filter((w) => !w.gone || w.id === r.workerId).map((w) => h('option', { value: w.id }, workerLabel(w))));
     who.value = r.workerId || '';
     show();
     const el = h('div', { class: 'row' },
@@ -611,8 +615,8 @@ function openShift(shift, unsaved, start = {}) {
     adders.replaceChildren(...(again.length ? [h('button', { class: 'again', onclick: () => {
       for (const r of again) { const copy = { ...r, id: uid(), rate: worker(r.workerId).rate }; draft.rows.push(copy); rows.append(rowBox(copy)); }
       drawAdders();
-    } }, `כמו בפעם הקודמת: ${again.map((r) => workerName(r.workerId)).join(', ')}`)] : []),...state.workers.filter((w) => !w.gone && !used.has(w.id)).map((w) => h('button', { onclick: () => add(w) }, `+ ${w.name}`)),
-      ...notOnPhone().map((p) => h('button', { onclick: () => openRate(p, add) }, `+ ${p.name}`)));
+    } }, `כמו בפעם הקודמת: ${again.map((r) => workerName(r.workerId)).join(', ')}`)] : []),...state.workers.filter((w) => !w.gone && !used.has(w.id)).map((w) => h('button', { onclick: () => add(w) }, `+ ${workerLabel(w)}`)),
+      ...notOnPhone().map((p) => h('button', { onclick: () => openRate(p, add) }, `+ ${nameTag(p)}`)));
   }
   function drawChecks() {
     checks.replaceChildren(...draft.checks.map((c) => h('div', { class: 'check' }, h('span', { class: 'tag' }, 'לבדוק'), h('p', {}, c.text),

@@ -210,7 +210,7 @@ select option { background: #0F302A; color: #fff; }
 .is-open { border-color: var(--mint); }
 .slot .top b { font-size: 21px; font-variant-numeric: tabular-nums; } .slot > div { overflow-wrap: anywhere; }
 .slot.mine { background: rgb(13 124 96 / .55); box-shadow: inset 0 0 0 2px var(--mint); }
-.tag.free { background: var(--mint); color: #05251B; } .slot .tag { flex: none; }
+.tag.test { background: transparent; color: var(--text); box-shadow: inset 0 0 0 1.5px currentColor; flex: none; } .tag.free { background: var(--mint); color: #05251B; } .slot .tag { flex: none; }
 .names { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; } .names span { padding: 3px 12px; border-radius: 14px; background: var(--faint); border: 1px solid var(--line); max-width: 100%; } .names .me { background: var(--mint); color: #05251B; font-weight: 700; } .names small { color: var(--dim); font-size: 16px; }
 .need { display: grid; grid-template-columns: 64px 1fr 64px; align-items: center; text-align: center; } .need b { font-size: 28px; } .need button { height: 54px; border-radius: 16px; font-size: 28px; line-height: 1; background: var(--main); }
 .person { margin: 6px 0; padding-inline-start: 14px; border-radius: 16px; background: var(--faint); } .person span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -318,3 +318,12 @@ span.state.doing { background: var(--gold); color: #241A00; } span.state.done { 
 .rank-tag { margin-inline-start: auto; background: var(--faint); border: 1px solid var(--edge); } .rank-tag.dev, .rank-tag.manager { background: var(--main); border-color: var(--mint); color: #fff; }
 .row.user .warn { margin: 12px 0; } .warn .try { font-size: 19px; font-weight: 700; } .warn .btn { margin-top: 12px; color: #fff; border-color: #FF9687; } .warn .chips { margin-top: 10px; } .tries { margin-top: 10px; } .tries p { margin-top: 4px; }
 .alert.knock, .tile.knock { background: #7A1D16; border: 2px solid #FF9687; color: #fff; } .knock small { color: #fff !important; } .knock svg { color: #fff !important; }
+.day-money { margin-top: 10px; padding: 12px 14px; border-radius: 18px; background: var(--faint); font-variant-numeric: tabular-nums; } .day-money p { margin: 0; padding: 3px 0; color: var(--text); overflow-wrap: anywhere; } .day-money .wait { color: var(--dim); font-size: 16px; }
+.day-money .ends { display: flex; justify-content: space-between; gap: 10px; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line); } .day-money .all { color: var(--mint); } .kinds { margin-bottom: 12px; } .kinds button { flex: 1; }
+/* the table of all the workers */
+.sums { width: 100%; margin-top: 10px; border-collapse: collapse; font-variant-numeric: tabular-nums; } .sums th, .sums td { padding: 14px 4px; text-align: start; border-top: 1px solid var(--line); } .sums td { white-space: nowrap; font-size: 17px; }
+.sums thead th { padding-block: 6px; border: 0; color: var(--dim); font-size: 16px; font-weight: 400; } .sums th[scope=row] { width: 34%; overflow-wrap: anywhere; } .sums small { display: block; color: var(--dim); font-weight: 400; }
+.sums button { padding: 0; font: inherit; font-weight: 700; text-align: start; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--mint); } .sums .go { cursor: pointer; } .sums .go:active { background: var(--faint); }
+.sums .rest th { color: var(--dim); font-size: 16px; font-weight: 400; } .sums tfoot th, .sums tfoot td { border-top: 2px solid var(--mint); color: var(--mint); font-weight: 700; }
+@media (max-width: 350px) { .sums th, .sums td { padding-inline: 2px; } .sums td { font-size: 15px; } }
+.time.plain-time { grid-template-columns: 1fr 12px 1fr; } .shift .btn { margin-top: 10px; } .error .btn { margin-top: 10px; }

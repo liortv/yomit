@@ -1,6 +1,6 @@
 // @ts-nocheck
 /* The function "yomit-push" on Supabase. It sends the notices that wait in the queue of the database (yomit.pushes) to the phones.
-   It is pasted in the dashboard under Edge Functions, with the check of the JWT switched off, because the database calls it without one.
+   It is pasted in the dashboard under Edge Functions, and the check of the JWT stays on: the database shows a pass that is kept only there (yomit.push_pass).
    Whoever calls it from outside gets only "ok" and can change nothing: what is sent, and to whom, is decided in the database alone.
    There is no key in this file. The pair of keys is made on the first run and kept only in the database. */
 import postgres from 'npm:postgres@3';

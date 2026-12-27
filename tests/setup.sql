@@ -1378,13 +1378,33 @@ end $$;
 -- ---------- notices to the phone ----------
 -- Nothing here can stop what a person is doing: if a notice fails, the shift is saved all the same.
 -- The function of the server only empties the queue below, so whoever calls it from outside gets nothing and changes nothing.
+-- The check "Verify JWT" of yomit-push stays on, so the database shows a pass when it calls. The pass is kept only here, and never in a file.
+create table if not exists yomit.push_door (id int primary key check (id = 1), pass text not null, at timestamptz not null default now());
+alter table yomit.push_door enable row level security;
+revoke all on table yomit.push_door from public, anon, authenticated;
 create or replace function yomit.push_call(p_body jsonb) returns void language plpgsql volatile set search_path = '' as $$
+declare v_pass text := (select pass from yomit.push_door where id = 1);
 begin
-  if exists (select from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'net' and p.proname = 'http_post') then
-    execute 'select net.http_post(url := $1, body := $2, timeout_milliseconds := 20000)' using 'https://feadbiuajeifwhdapeom.supabase.co/functions/v1/yomit-push', p_body;
+  if v_pass is not null and exists (select from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'net' and p.proname = 'http_post') then
+    execute 'select net.http_post(url := $1, body := $2, headers := $3, timeout_milliseconds := 20000)' using 'https://feadbiuajeifwhdapeom.supabase.co/functions/v1/yomit-push', p_body,
+      jsonb_build_object('Content-Type', 'application/json', 'Authorization', 'Bearer ' || v_pass);
   end if;
 exception when others then null;
 end $$;
+-- Run only here, in the SQL Editor. It takes only the weak key "anon" of this project. The strong one, "service_role", is refused and not kept.
+create or replace function yomit.push_pass(p_key text) returns text language plpgsql volatile set search_path = '' as $$
+declare v text := regexp_replace(coalesce(p_key, ''), '\s', '', 'g'); v_part text; v_in jsonb;
+begin
+  if v !~ '^eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$' then return 'זה לא המפתח הנכון. שום דבר לא נשמר.'; end if;
+  v_part := translate(split_part(v, '.', 2), '-_', '+/');
+  v_in := convert_from(decode(v_part || repeat('=', (4 - length(v_part) % 4) % 4), 'base64'), 'UTF8')::jsonb;
+  if v_in ->> 'role' is distinct from 'anon' or v_in ->> 'ref' is distinct from 'feadbiuajeifwhdapeom' then return 'זה מפתח אחר, לא anon של יומית. שום דבר לא נשמר.'; end if;
+  insert into yomit.push_door (id, pass) values (1, v) on conflict (id) do update set pass = excluded.pass, at = now();
+  perform yomit.push_call('{}');
+  return 'נשמר. השרת יכול לשלוח התראות.';
+exception when others then return 'זה לא המפתח הנכון. שום דבר לא נשמר.';
+end $$;
+revoke all on function yomit.push_call(jsonb), yomit.push_pass(text) from public, anon, authenticated;
 create or replace function yomit.tell(p_role text, p_title text, p_body text, p_device uuid default null) returns void language plpgsql volatile set search_path = '' as $$
 begin
   insert into yomit.pushes (to_role, to_device, title, body) values (p_role, p_device, left(p_title, 80), left(p_body, 180));

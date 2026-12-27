@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 24;
+const VERSION = 25;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -335,7 +335,7 @@ function homeScreen() {
   const tile = (name, sub, pic, open, cls = '') => h('button', { class: `tile glass ${cls}`, onclick: open }, icon(pic), h('span', {}, h('strong', {}, name), h('small', {}, sub)));
   return [
     h('section', { class: 'hello' }, h('h2', {}, hour < 5 ? 'לילה טוב' : hour < 12 ? 'בוקר טוב' : hour < 18 ? 'צהריים טובים' : 'ערב טוב'), h('p', {}, dayName(now))),
-    installBanner(), knockCard(), newsCard(),
+    installBanner(), knockCard(), newsCard(), chatCard(),
     h('button', { class: 'sum-card glass', onclick: () => (day.length === 1 ? openShift(day[0]) : show('days')()) },
       h('span', { class: 'sum-name' }, 'היום'),
       day.length ? h('span', { class: 'split' }, stat('עבדו', String(people(day))), stat('שעות', clock(t.min)), stat('הרווחנו', money(t.all))) : h('span', { class: 'none' }, 'עוד לא נרשמה משמרת היום')),
@@ -449,16 +449,18 @@ function backupBanner() {
 }
 function dayCard(date, shifts) {
   const t = sums(shifts);
-  const workers = shifts.length > 1 ? [...t.workers].map(([id, w]) => line(workerName(id), clock(w.min), money(w.pay))) : null;
+  const workers = shifts.length > 1 ? [...t.workers].map(([id, w]) => line(localName(id, date.slice(0, 7)), clock(w.min), money(w.pay))) : null;
   return h('section', { class: 'card glass' },
     h('div', { class: 'top' }, h('h2', {}, dayName(date)), h('strong', {}, money(t.all))),
-    shifts.map((s) => h('button', { class: 'shift', onclick: () => openShift(s) },
-      h('div', { class: 'shift-place' }, icon('pin'), placeName(s.placeId), shiftChecks(s).length ? h('span', { class: 'tag' }, 'לבדוק') : null, h('small', {}, 'עריכה')),
-      s.rows.map((r) => line(workerName(r.workerId), `${clock(r.min)} שעות`, money(pay(r.min, r.rate)))),
+    shifts.map((s) => h('div', { class: 'shift go', onclick: () => openShift(s) }, /* a press on a name opens the worker, and anywhere else the shift */
+      h('button', { type: 'button', class: 'shift-place' }, icon('pin'), placeName(s.placeId), shiftChecks(s).length ? h('span', { class: 'tag' }, 'לבדוק') : null, h('small', {}, 'עריכה')),
+      s.rows.map((r) => line(localName(r.workerId, date.slice(0, 7)), `${clock(r.min)} שעות`, money(pay(r.min, r.rate)))),
       line('טיפ', '', s.tip === null ? 'לא נרשם' : money(Math.round(s.tip * 100))))),
     workers ? h('div', { class: 'shift' }, h('b', {}, 'סיכום היום לכל עובד'), workers) : null,
     h('p', { class: 'sums' }, `עבודה ${money(t.wages)} + טיפים ${money(t.tips)} = ${money(t.all)}`), addToDay(date));
 }
+/* The name of a worker on this phone, that opens the page of the worker in this month. A row without a name has no page. */
+const localName = (id, m) => nameLink(workerName(id), worker(id) ? () => openLocal(id, m) : null);
 const addToDay = (date) => h('button', { class: 'btn plus', onclick: () => openShift(null, null, { date }) }, icon('plus'), 'הוסף משמרת');
 function daysScreen() {
   const list = inMonth(), byDate = new Map();
@@ -475,8 +477,8 @@ function sumScreen() {
   if (!list.length) return [monthBar(), h('section', { class: 'empty glass' }, h('h2', {}, 'אין משמרות בחודש הזה'), h('p', {}, 'אפשר לעבור לחודש אחר עם החצים.'))];
   const days = new Set(list.map((s) => s.date)).size;
   return [monthBar(), hero(t),
-    h('section', { class: 'card glass' }, h('h2', {}, 'לפי עובד'),
-      [...t.workers].sort((a, b) => b[1].pay - a[1].pay).map(([id, w]) => line(workerName(id), `${clock(w.min)} שעות`, money(w.pay))),
+    h('section', { class: 'card glass' }, h('h2', {}, 'לפי עובד'), h('p', {}, 'לחץ על שם כדי לראות את הימים, השעות והשכר שלו.'),
+      [...t.workers].sort((a, b) => b[1].pay - a[1].pay).map(([id, w]) => line(localName(id, month), `${clock(w.min)} שעות`, money(w.pay))),
       line('סך טיפים', '', money(t.tips)), line('סך הכל', '', money(t.all), 'total')),
     h('section', { class: 'card glass' }, h('h2', {}, 'לפי מקום'), h('p', {}, `עבודה וטיפים, ${days === 1 ? 'יום עבודה אחד' : `${days} ימי עבודה`}`),
       [...t.places].sort((a, b) => b[1] - a[1]).map(([id, sum]) => line(placeName(id), '', money(sum)))),
@@ -526,7 +528,7 @@ function moreScreen() {
   /* Android phones don't always know that a backup is JSON, so files of an unknown kind can be picked too. */
   const restore = h('input', { type: 'file', accept: '.json,.txt,application/json,text/plain,application/octet-stream', 'aria-label': 'שחזור מקובץ', onchange: (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) restoreFile(f); } });
   const always = read(KEY_ALWAYS) === '1';
-  return [
+  return [pushCard(),
     h('section', { class: 'card glass' }, h('h2', {}, 'גיבוי'),
       h('p', {}, last ? `גיבוי אחרון: ${dayName(isoOf(new Date(last)))}` : 'עוד לא נעשה גיבוי. המשמרות שמורות בטלפון הזה.'),
       menuRow('שמירת גיבוי לקובץ', 'קובץ עם כל השמות והסכומים, לשמור אצלך', downloadBackup),
@@ -952,7 +954,7 @@ document.addEventListener('focusin', (e) => { if (e.target.matches('input:not([t
 
 /* ---------- start ---------- */
 let lastTrouble = 0;
-const trouble = () => { if (Date.now() - lastTrouble > 5000) { lastTrouble = Date.now(); toast('משהו השתבש, אבל המשמרות שמורות. סגור את האפליקציה ופתח שוב.'); } };
+const trouble = (e) => { crashed(e); if (Date.now() - lastTrouble > 5000) { lastTrouble = Date.now(); toast('משהו השתבש, אבל המשמרות שמורות. סגור את האפליקציה ופתח שוב.'); } };
 window.addEventListener('error', trouble); window.addEventListener('unhandledrejection', trouble);
 document.addEventListener('pointerdown', (e) => {
   const b = e.target.closest?.('button');

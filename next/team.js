@@ -4,7 +4,7 @@
 const SERVER = { url: 'https://feadbiuajeifwhdapeom.supabase.co', key: 'sb_publishable_KRYpq2sa56AjC1BCddj_GQ_1zf6GswV' };
 const KEY_TEAM = 'yomit.team', KEY_NEWTOKEN = 'yomit.teamtoken', KEY_TEAMLAST = 'yomit.teamlast', KEY_TEAMLINK = 'yomit.teamlink', KEY_MODE = 'yomit.mode', KEY_TEAMOUT = 'yomit.teamout', KEY_HALT = 'yomit.halt';
 const teamOn = () => DEMO || !!(SERVER.url && SERVER.key);
-const T = { data: null, week: null, note: '', offline: '', turn: 0, busy: false, anyway: false, halted: false, news: 0, knocks: 0, told: '', places: null, placesAt: 0 };
+const T = { data: null, week: null, note: '', offline: '', turn: 0, busy: false, anyway: false, halted: false, news: 0, knocks: 0, chats: 0, told: '', places: null, placesAt: 0 };
 let teamShell = false, leaveShell = null;
 
 const WHY = {
@@ -18,7 +18,7 @@ Object.assign(WHY, {
   busy: 'המשתמש הזה כבר מחובר במכשיר אחר. צריך להתנתק שם קודם. המכשיר אבד? המנהל או המתכנת יכולים לשחרר אותו.', stopped: 'האפליקציה סגורה זמנית בגלל תקלה טכנית', old: 'השרת עוד לא עודכן. המתכנת צריך להריץ שם את setup.sql.',
   weak: 'הקוד חלש מדי. צריך לפחות 10 סימנים, גם אותיות באנגלית וגם מספרים, ולא אותו סימן שוב ושוב.', short: 'הקוד קצר מדי. צריך לפחות 6 אותיות באנגלית או מספרים.', taken: 'הקוד הזה כבר תפוס. בחר קוד אחר.',
 });
-Object.assign(WHY, { rank: 'אי אפשר לעשות את זה למי שבדרגה הזאת.', dev: 'רק המתכנת יכול לעשות את זה.', much: 'נשלחו הרבה הודעות בשעה האחרונה. נסה שוב מאוחר יותר.', place: 'כבר יש מקום בשם הזה.', early: 'הגרסה הזאת עוד לא פתוחה לך. סגור את יומית ופתח אותה שוב.', inside: 'העובד הזה כבר רשום במשמרת הזאת.', both: 'שניהם רשומים באותה משמרת.', noback: 'כבר אי אפשר לעבור לגרסה הזאת. המסך יתעדכן עוד רגע.' });
+Object.assign(WHY, { private: 'הצ\'אט הזה הוא רק בין המתכנת לבין מי שכתב את ההודעה.', rank: 'אי אפשר לעשות את זה למי שבדרגה הזאת.', dev: 'רק המתכנת יכול לעשות את זה.', much: 'נשלחו הרבה הודעות בשעה האחרונה. נסה שוב מאוחר יותר.', place: 'כבר יש מקום בשם הזה.', early: 'הגרסה הזאת עוד לא פתוחה לך. סגור את יומית ופתח אותה שוב.', inside: 'העובד הזה כבר רשום במשמרת הזאת.', both: 'שניהם רשומים באותה משמרת.', noback: 'כבר אי אפשר לעבור לגרסה הזאת. המסך יתעדכן עוד רגע.' });
 /* The ranks, from the highest. What each one may do is decided in server/setup.sql, and these are only the names. */
 const RANK = { dev: 'מתכנת', manager: 'מנהל', leader: 'ראש צוות', worker: 'עובד' }, isTop = (role) => role === 'dev' || role === 'manager';
 const why = (e) => WHY[e] || WHY.again;
@@ -77,7 +77,7 @@ async function loadTeam(week = T.week) {
     T.data = r; T.offline = ''; if (r.week) T.week = r.week;
     if (r.status === 'ok' && isTop(r.me.role) && Date.now() - T.placesAt > 60000) { T.placesAt = Date.now(); syncPlaces(); }
     if (r.status === 'ok') write(KEY_TEAMLAST, JSON.stringify({ at: Date.now(), data: r }));
-    if (r.status === 'ok') loadSpan();
+    if (r.status === 'ok') { loadSpan(); if (r.me.role === 'leader') loadLed(); }
     if (same) return;
   }
   redrawTeam();
@@ -176,8 +176,9 @@ async function askStatus() {
     halt(r.stopped && !r.open, r.back ?? null);
     if (NEXT && r.may < VERSION) { goRegular('הגרסה החדשה עוד לא פתוחה לך.'); return; }
     offerNext(r.may);
-    if ((r.news || 0) !== T.news || (r.knocks || 0) !== T.knocks) { T.news = r.news || 0; T.knocks = r.knocks || 0; if (showing()) redrawTeam(); else if (ready && tab === 'home' && !document.querySelector('dialog[open]')) draw(true); }
-    if (token) flushReports();
+    if (['news', 'knocks', 'chats'].some((k) => (r[k] || 0) !== T[k])) { for (const k of ['news', 'knocks', 'chats']) T[k] = r[k] || 0; if (showing()) redrawTeam(); else if (ready && tab === 'home' && !document.querySelector('dialog[open]')) draw(true); }
+    if (token) { flushReports(); flushCrashes(); }
+    if (token && r.in) pushAgain();
     if (token && r.in) takePrepared().then(syncFixes);
     /* The server learns the version of this phone also when only the hours are open. */
     if (token && r.in && T.told !== token) { T.told = token; if (!T.data) call('state', { p_token: token, p_app: VERSION }); }
@@ -237,6 +238,7 @@ async function backAgain() {
 /* What each older version does not have, and which parts were changed after it. A part that was not changed probably has the same problem.
    With every new version: add the one before it here, and put its files in old/ (tools/old.ps1). */
 const PAST = [
+  { v: 24, big: false, changed: ['sidur', 'pay', 'all'], less: 'הדף של העובד שנפתח מכל שם, הצ\'אט בתוך הודעה על תקלה, וההתראות לטלפון' },
   { v: 19, big: false, changed: ['login', 'pay', 'all'], less: 'הטבלה "סיכום עובדים" והדף של כל עובד עם התיקונים, הכפתורים "צור קוד" ו"החלף קוד" והמשמרות של כל עובד ברשימה' },
   { v: 18, big: false, changed: ['login', 'pay', 'all'], less: 'הכפתורים "צור קוד" ו"החלף קוד", המשמרות של כל עובד ברשימה, הרשימה הנפרדת של הודעות שטופלו, וקוד הניסיון של המתכנת' },
   { v: 17, big: false, changed: ['login', 'all'], less: 'הגרסה שליד כל משתמש, והאזהרה על ניסיון כניסה ממכשיר אחר. את שתיהן רואה רק המתכנת' },
@@ -330,7 +332,7 @@ function reportForm(sent) {
     const r = saved ? await flushReports() : { error: 'again' }; b.disabled = false;
     /* Anything but a missing connection is told now, and the text stays in the field. */
     if (r && r.error !== 'net') { dropReport(id); error.textContent = why(r.error); return; }
-    text.value = ''; note.textContent = r ? 'ההודעה שמורה בטלפון, ותישלח לבד כשיהיה אינטרנט.' : 'ההודעה נשלחה. תודה!'; sent?.();
+    text.value = ''; note.textContent = r ? 'ההודעה שמורה בטלפון, ותישלח לבד כשיהיה אינטרנט.' : 'ההודעה נשלחה. תודה! אם המתכנת יענה, התשובה תופיע כאן.'; sent?.();
   };
   return h('div', { class: 'report' }, h('label', { for: 'rep-text' }, 'כתבו מה קרה, ובאיזה מסך'), text, error, h('button', { class: 'btn primary', onclick: send }, 'שליחה', why1('השם, השעה ומספר הגרסה מצורפים לבד')), note);
 }
@@ -344,22 +346,132 @@ function openReports() {
     /* What was handled leaves the list at once, and waits in a list of its own. Nothing is deleted. */
     const waits = mineToSend().length, still = r.list.filter((x) => x.state !== 'done'), done = r.list.filter((x) => x.state === 'done');
     list.replaceChildren(waits ? h('p', {}, waits === 1 ? 'הודעה אחת מחכה לאינטרנט.' : `${waits} הודעות מחכות לאינטרנט.`) : '', h('h2', { class: 'users-head' }, r.all ? 'כל ההודעות' : 'ההודעות שלי'), ...(still.length ? still.map((x) => one(x, r)) : [h('p', {}, done.length ? 'אין הודעות שמחכות. כולן טופלו.' : r.all ? 'עוד אין הודעות.' : 'עוד לא שלחת הודעות.')]),
-      done.length ? h('details', { class: 'handled', open: past, ontoggle: (e) => { past = e.target.open; } }, h('summary', {}, `טופלו (${done.length})`), done.map((x) => one(x, r))) : '');
+      done.length ? h('details', { class: 'handled', open: past || done.some((x) => x.chat?.wait), ontoggle: (e) => { past = e.target.open; } }, h('summary', {}, `טופלו (${done.length})`), done.map((x) => one(x, r))) : '');
     if (r.all && r.list.some((x) => x.fresh) && !(await call('reports_seen', { p_token: teamToken() })).error) { T.news = 0; redrawTeam(); }
+    if (r.can) loadCrashes();
+  };
+  /* What the app noticed by itself, only for the dev. */
+  const crashes = h('div', {}); let seenCrashes = false;
+  const loadCrashes = async () => {
+    const r = await call('crashes', { p_token: teamToken() }); if (!win.el.isConnected || r.error) return;
+    crashes.replaceChildren(h('details', { class: 'handled', open: seenCrashes, ontoggle: (e) => { seenCrashes = e.target.open; } }, h('summary', {}, `שגיאות שהאפליקציה תפסה לבד (${r.list.length})`), r.list.length ? r.list.map((x) => h('div', { class: 'row message' },
+      h('div', { class: 'top' }, h('b', {}, x.name), x.trial ? h('span', { class: 'tag test' }, 'בדיקה') : null), h('small', {}, `${whenText(x.at)}, ${x.app ? `גרסה ${x.app}` : 'גרסה לא ידועה'}${x.n > 1 ? `, ${x.n} פעמים` : ''}`), h('p', { class: 'said', dir: 'ltr' }, x.text))) : h('p', {}, 'אין שגיאות.')));
   };
   const change = async (b, x, k) => { if (x.state === k) return; b.disabled = true; const r = await call('report_state', { p_token: teamToken(), p_id: x.id, p_state: k }); toast(r.error ? why(r.error) : k === 'done' ? 'ההודעה עברה ל"טופלו"' : `סומן: ${STATES[k]}`); await load(); };
   const one = (x, r) => h('div', { class: 'row message' },
-    h('div', { class: 'top' }, h('b', {}, r.all ? x.trial ? `משתמש הבדיקה, ${RANK[x.role]}` : `${x.name}${x.name === RANK[x.role] ? '' : `, ${RANK[x.role]}`}` : whenText(x.at)), x.trial ? h('span', { class: 'tag test' }, 'בדיקה') : null, x.fresh ? h('span', { class: 'tag' }, 'חדשה') : null, r.can ? null : h('span', { class: `state ${x.state}` }, STATES[x.state])),
+    h('div', { class: 'top' }, !r.all ? h('b', {}, whenText(x.at)) : x.trial ? h('b', {}, `משתמש הבדיקה, ${RANK[x.role]}`) : nameLink(`${x.name}${x.name === RANK[x.role] ? '' : `, ${RANK[x.role]}`}`, pageOfName(x.name), 'strong-name'), x.trial ? h('span', { class: 'tag test' }, 'בדיקה') : null, x.fresh ? h('span', { class: 'tag' }, 'חדשה') : null, r.can ? null : h('span', { class: `state ${x.state}` }, STATES[x.state])),
     h('small', {}, `${r.all ? `${whenText(x.at)}, ` : ''}${x.app ? `גרסה ${x.app}` : 'גרסה לא ידועה'}`), h('p', { class: 'said' }, x.text),
-    r.can ? h('div', { class: 'chips' }, Object.entries(STATES).map(([k, name]) => h('button', { class: `state ${k}`, 'aria-pressed': String(x.state === k), onclick: (e) => change(e.currentTarget, x, k) }, name))) : null);
+    r.can ? h('div', { class: 'chips' }, Object.entries(STATES).map(([k, name]) => h('button', { class: `state ${k}`, 'aria-pressed': String(x.state === k), onclick: (e) => change(e.currentTarget, x, k) }, name))) : null,
+    /* The server gives this only to the dev and to whoever wrote the message. */
+    x.chat ? h('button', { class: `btn ${x.chat.wait ? 'hot' : ''}`, onclick: () => openChat(x, r.can) }, x.chat.wait ? (x.chat.wait === 1 ? 'תשובה חדשה בצ\'אט' : `${x.chat.wait} תשובות חדשות בצ'אט`) : `צ'אט עם ${r.can ? x.trial ? 'משתמש הבדיקה' : x.name : 'המתכנת'}`, why1(x.chat.n ? `${x.chat.n === 1 ? 'הודעה אחת' : `${x.chat.n} הודעות`}. רק שניכם רואים` : 'רק שניכם רואים')) : null);
   const form = reportForm(() => load());
-  const win = sheet(boss ? 'הודעות מהמשתמשים' : 'יש לכם בעיה? כתבו לנו', h('div', {}, amTest() ? h('p', {}, 'בדיקה: ההודעה מגיעה רק למתכנת. המנהל, ראשי הצוות והעובדים לא רואים אותה.') : boss ? null : h('p', {}, 'ההודעה מגיעה רק למתכנת ולמנהל. עובדים אחרים לא רואים אותה.'), boss ? [list, h('details', {}, h('summary', {}, 'לכתוב הודעה בעצמי'), form)] : [form, list], h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  const talk = isTop(myRole()) ? [] : [h('p', {}, 'אפשר לדבר עם המתכנת על כל הודעה בצ\'אט שלה. את הצ\'אט רואים רק אתה והמתכנת.')];
+  const win = sheet(boss ? 'הודעות מהמשתמשים' : 'יש לכם בעיה? כתבו לנו', h('div', {}, amTest() ? h('p', {}, 'בדיקה: ההודעה מגיעה רק למתכנת. המנהל, ראשי הצוות והעובדים לא רואים אותה.') : boss ? null : h('p', {}, 'ההודעה מגיעה רק למתכנת ולמנהל. עובדים אחרים לא רואים אותה.'), boss ? [list, crashes, h('details', {}, h('summary', {}, 'לכתוב הודעה בעצמי'), form)] : [form, ...talk, list], h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  win.layer.shown = load; list.append(h('p', {}, 'טוען...')); load();
+}
+/* The talk about one message, between the dev and whoever wrote it. The server refuses everyone else, the manager too. Nothing of it is kept on the phone. */
+function openChat(x, dev) {
+  const list = h('div', { class: 'talk', role: 'log', 'aria-live': 'polite' }), text = h('textarea', { id: 'chat-text', maxlength: '1000', rows: '2', 'aria-label': 'הודעה חדשה', placeholder: 'כתוב הודעה' }), error = h('p', { class: 'error', role: 'alert' });
+  let was = '', clockId = 0, wait = null; /* wait: what was sent and got no answer, so a second press never writes it twice */
+  const load = async () => {
+    clearTimeout(clockId);
+    if (!document.hidden) {
+      const r = await call('chat', { p_token: teamToken(), p_report: x.id }); if (!win.el.isConnected) return;
+      if (r.error) { if (r.error !== 'net' || !was) list.replaceChildren(h('p', { class: 'error' }, why(r.error))); }
+      else if (JSON.stringify(r.list) !== was) {
+        was = JSON.stringify(r.list); const last = r.list.findLast((m) => m.mine);
+        list.replaceChildren(...(r.list.length ? r.list.map((m) => h('div', { class: `msg ${m.mine ? 'me' : ''}` }, h('p', { class: 'said' }, m.text), h('small', {}, `${whenText(m.at)}${m === last && m.seen ? ', נקרא' : ''}`))) : [h('p', {}, 'עוד אין הודעות בצ\'אט הזה.')]));
+        list.lastChild.scrollIntoView({ block: 'nearest' }); H.next = 0; askStatus();
+      }
+    }
+    if (win.el.isConnected) clockId = setTimeout(load, 5000);
+  };
+  const send = async (e) => {
+    const b = e.currentTarget, body = text.value.trim(); error.textContent = '';
+    if (!body) { error.textContent = 'כתוב קודם משהו.'; return; }
+    if (wait?.body !== body) wait = { id: crypto.randomUUID(), body };
+    b.disabled = true; const r = await call('chat_add', { p_token: teamToken(), p_id: wait.id, p_report: x.id, p_text: body }); b.disabled = false;
+    if (r.error) { error.textContent = r.error === 'net' ? 'אין אינטרנט, וההודעה לא נשלחה. היא נשארה כאן, נסה שוב.' : why(r.error); return; }
+    wait = null; text.value = ''; await load();
+  };
+  const win = sheet(`צ'אט עם ${dev ? x.trial ? 'משתמש הבדיקה' : x.name : 'המתכנת'}`, h('div', {}, h('div', { class: 'check' }, h('small', {}, 'על ההודעה:'), h('p', { class: 'said' }, x.text)), h('p', {}, dev ? 'רק אתה ומי שכתב את ההודעה רואים את הצ\'אט. המנהל לא רואה אותו.' : 'רק אתה והמתכנת רואים את הצ\'אט הזה.'), list, text, error,
+    h('button', { class: 'btn primary', onclick: send }, 'שליחה'), h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
   list.append(h('p', {}, 'טוען...')); load();
+}
+const chatCard = () => (teamToken() && T.chats ? h('button', { class: 'card glass alert', onclick: openReports }, icon('bell'), h('span', {}, h('b', {}, T.chats === 1 ? 'תשובה חדשה בצ\'אט' : `${T.chats} תשובות חדשות בצ'אט`), h('small', {}, 'לחץ כדי לקרוא ולענות')), icon('left')) : null);
+
+/* ---------- errors that the app notices by itself ---------- */
+/* What broke and in which line, and never what people typed. It goes to the dev only, once for each error, and waits here if there is no internet. */
+const KEY_CRASH = 'yomit.crash', toldCrashes = new Set(), waitingCrashes = () => { try { const l = JSON.parse(read(KEY_CRASH)); return Array.isArray(l) ? l : []; } catch { return []; } };
+let sendingCrashes = false;
+function crashed(e) {
+  if (DEMO || !teamToken()) return;
+  const x = e?.error || e?.reason, at = String(x?.stack || '').match(/([\w-]+\.js)(?:\?[^:]*)?:(\d+)/), text = `${x?.name || 'Error'}: ${String(x?.message || e?.message || x || '').slice(0, 200)} (${at ? `${at[1]}:${at[2]}` : e?.filename ? `${e.filename.split('/').pop()}:${e.lineno}` : '?'})`;
+  if (toldCrashes.has(text) || toldCrashes.size >= 5 || /ResizeObserver loop/.test(text)) return;
+  toldCrashes.add(text); write(KEY_CRASH, JSON.stringify([...waitingCrashes(), { text, app: VERSION }].slice(-5))); flushCrashes();
+}
+async function flushCrashes() {
+  if (sendingCrashes || !waitingCrashes().length) return; sendingCrashes = true;
+  try {
+    for (const x of waitingCrashes()) {
+      const r = await call('crash', { p_token: teamToken(), p_text: x.text, p_app: x.app }); if (r.error === 'net') return;
+      write(KEY_CRASH, JSON.stringify(waitingCrashes().filter((y) => y.text !== x.text)));
+    }
+  } finally { sendingCrashes = false; }
+}
+
+/* ---------- notices to the phone, for the dev and the manager ---------- */
+/* What each one gets is decided by the server: the dev gets problems, and the manager gets changes in the shifts, without money. KEY_PUSH is the address
+   that this phone gave to the server. The regular version and the one in next/ have different addresses, so after moving the new one is sent. */
+const KEY_PUSH = 'yomit.push', canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const soon = (p, ms = 10000) => Promise.race([p, new Promise((ok, no) => setTimeout(() => no(new Error('slow')), ms))]);
+async function giveAddress() {
+  const r = await call('push', { p_token: teamToken() }); if (r.error) return r.error;
+  if (!r.key) return 'nokey';
+  const { pushManager } = await soon(navigator.serviceWorker.ready), key = Uint8Array.from(atob(r.key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  let sub = await pushManager.getSubscription(); const old = sub?.options?.applicationServerKey;
+  if (old && String(new Uint8Array(old)) !== String(key)) { await sub.unsubscribe(); sub = null; }
+  sub ||= await soon(pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }), 20000);
+  if (r.on && read(KEY_PUSH) === sub.endpoint) return '';
+  const { endpoint, keys } = sub.toJSON(), a = await call('push', { p_token: teamToken(), p_do: 'on', p_sub: { endpoint, p256dh: keys.p256dh, auth: keys.auth } });
+  if (!a.error) write(KEY_PUSH, endpoint);
+  return a.error || '';
+}
+/* Once each time the app opens: the address is still the right one. */
+async function pushAgain() {
+  if (T.pushed === teamToken() || DEMO || TRY || read(KEY_PUSH) === null || !isTop(myRole()) || !canPush() || Notification.permission !== 'granted') return;
+  T.pushed = teamToken(); try { if (await giveAddress() === 'net') T.pushed = null; } catch { /* the next time the app opens */ }
+}
+async function pushOff() {
+  const r = await call('push', { p_token: teamToken(), p_do: 'off' }); if (r.error) return r.error;
+  write(KEY_PUSH, null); try { await (await (await soon(navigator.serviceWorker.ready)).pushManager.getSubscription())?.unsubscribe(); } catch { /* the server already forgot it */ }
+  return '';
+}
+function pushCard() {
+  const role = myRole(); if (DEMO || TRY || !teamToken() || !isTop(role) || amTest()) return null;
+  const el = h('section', { class: 'card glass' }), what = role === 'dev' ? 'הודעה חדשה על תקלה, תשובה בצ\'אט, שגיאה, או שהאתר לא נפתח' : 'מי שינה משמרת ומה השתנה, בלי סכומי כסף';
+  const PUSH_WHY = { nokey: 'השרת עוד לא מוכן לשלוח התראות. נסה שוב בעוד כמה דקות.', denied: 'ההתראות של יומית חסומות בטלפון. פותחים אותן בהגדרות הטלפון, בהתראות של יומית, ואז מנסים כאן שוב.', gone: 'הטלפון הזה עוד לא רשום להתראות. כבה והפעל שוב.', much: 'נשלחו כבר כמה התראות ניסיון. נסה שוב בעוד עשר דקות.' };
+  let busy = false;
+  const run = async (job, done) => {
+    if (busy) return; busy = true; fill('רגע...'); let bad;
+    try { bad = await job(); } catch { bad = 'again'; }
+    busy = false; fill('', bad ? PUSH_WHY[bad] || why(bad) : ''); if (!bad) toast(done);
+  };
+  /* The question of the phone has to come right after the press, before anything else. */
+  const press = () => (read(KEY_PUSH) !== null && Notification.permission === 'granted' ? run(pushOff, 'ההתראות כבויות בטלפון הזה') : run(async () => (await Notification.requestPermission() === 'granted' ? giveAddress() : 'denied'), 'ההתראות פועלות'));
+  const fill = (note = '', bad = '') => {
+    const on = canPush() && read(KEY_PUSH) !== null && Notification.permission === 'granted';
+    el.replaceChildren(h('h2', {}, 'התראות'), ...(!canPush() ? [h('p', {}, apple ? 'באייפון ההתראות עובדות רק כשפותחים את יומית מהאייקון שבמסך הבית, עם iOS 16.4 ומעלה.' : 'הדפדפן הזה לא יודע לקבל התראות. פתח את יומית בכרום.')]
+      : [toggle('התראות בטלפון הזה', `${on ? 'פועל' : 'כבוי'}. ${what}`, on, press), on ? menuRow('לשלוח התראת ניסיון', 'אמורה להופיע תוך כמה שניות', () => run(async () => (await call('push', { p_token: teamToken(), p_do: 'test' })).error, 'נשלחה. תוך כמה שניות היא תופיע')) : '']),
+      note ? h('p', { role: 'status' }, note) : '', bad ? h('p', { class: 'error', role: 'alert' }, bad) : '');
+  };
+  fill(); return el;
 }
 const reportTile = () => (!teamToken() || !myRole() ? null : isTop(myRole()) ? wideTile('הודעות מהמשתמשים', 'תקלות שכתבו לכם, ואפשר גם לכתוב', 'bell', openReports) : wideTile('יש לכם בעיה? כתבו לנו כאן', whoReads(), 'bell', openReports));
 const knocked = () => teamToken() && T.knocks && myRole() === 'dev';
 const knockCard = () => (knocked() ? h('button', { class: 'card glass alert knock', onclick: openUsers }, icon('phone'), h('span', {}, h('b', {}, 'מישהו ניסה להיכנס ממכשיר אחר'), h('small', {}, T.knocks === 1 ? 'אצל משתמש אחד. לחץ כדי לראות' : `אצל ${T.knocks} משתמשים. לחץ כדי לראות`)), icon('left')) : null);
-const newsCard = () => (teamToken() && T.news && isTop(myRole()) ? h('button', { class: 'card glass alert', onclick: openReports }, icon('bell'), h('span', {}, h('b', {}, T.news === 1 ? 'הודעה חדשה על תקלה' : `${T.news} הודעות חדשות על תקלות`), h('small', {}, 'לחץ כדי לקרוא')), icon('left')) : null);
+/* Problems are told only to the dev. The manager has the same list in the menu, without being called to it. */
+const newsCard = () => (teamToken() && T.news && myRole() === 'dev' ? h('button', { class: 'card glass alert', onclick: openReports }, icon('bell'), h('span', {}, h('b', {}, T.news === 1 ? 'הודעה חדשה על תקלה' : `${T.news} הודעות חדשות על תקלות`), h('small', {}, 'לחץ כדי לקרוא')), icon('left')) : null);
 
 /* ---------- the places of work, one list for the manager and the dev ---------- */
 /* The phone keeps its own list too, because its shifts point at it and it works without internet. KEY_PLACES remembers which place here is
@@ -541,7 +653,8 @@ async function leaveTeam() {
   if (r.error && !await ask('השרת לא ענה', 'אפשר להתנתק בטלפון הזה עכשיו. הקוד ייכנס ממכשיר אחר רק אחרי שיומית תיפתח כאן פעם אחת עם אינטרנט.', 'להתנתק בכל זאת', true)) return;
   if (token !== teamToken()) return;
   if (r.error) leaveLater(token);
-  for (const k of [KEY_TEAM, KEY_TEAMLAST, KEY_TEAMLINK, KEY_NEWTOKEN]) write(k, null);
+  for (const k of [KEY_TEAM, KEY_TEAMLAST, KEY_TEAMLINK, KEY_NEWTOKEN, KEY_PUSH]) write(k, null);
+  for (const k of ['news', 'knocks', 'chats']) T[k] = 0;
   T.turn++; T.data = null; T.week = null; T.note = ''; T.offline = '';
   if (NEXT && !DEMO) { goRegular('התנתקת מהחשבון'); return; }
   /* From the settings to the entrance of the schedule. In the full app the step before it is the main screen. */
@@ -558,7 +671,7 @@ function accountCard() {
   return teamOn() && teamToken() ? h('section', { class: 'card glass' }, h('h2', {}, 'החשבון בסידור העבודה'), me ? h('p', {}, `מחובר: ${me.name}${me.name === RANK[me.role] ? '' : `, ${RANK[me.role]}`}`) : null, menuRow('התנתקות מהחשבון', 'שום דבר לא נמחק. כדי לחזור מקלידים שוב את הקוד', leaveTeam, 'danger')) : null;
 }
 /* The settings of whoever came only for the schedule. The hours on the phone are behind the password, so nothing about them is here. */
-const teamMoreScreen = () => [h('section', { class: 'card glass' }, h('h2', {}, 'התקנה במסך הבית'), menuRow('איך להתקין', 'כדי שיומית תיפתח בלחיצה אחת', () => openGuide())),
+const teamMoreScreen = () => [pushCard(), h('section', { class: 'card glass' }, h('h2', {}, 'התקנה במסך הבית'), menuRow('איך להתקין', 'כדי שיומית תיפתח בלחיצה אחת', () => openGuide())),
   h('p', { class: 'version' }, `יומית, גרסה ${VERSION}.`), accountCard()];
 const waitingCard = () => [h('section', { class: 'empty glass' }, h('h2', {}, 'מחכים לאישור של המנהל'), h('p', {}, `שלום ${T.data.name}. הקוד הזה כבר נכנס מטלפון אחר, אז המנהל צריך לאשר את הטלפון הזה.`), h('p', {}, 'המסך יתעדכן לבד אחרי האישור.'), h('button', { class: 'btn', onclick: () => loadTeam() }, 'לבדוק עכשיו'))];
 
@@ -579,7 +692,7 @@ function weekCards() {
   const week = (text, to, cls = '') => h('button', { class: `btn ${cls}`, onclick: () => { showWeek(to); window.scrollTo(0, 0); } }, text);
   const days = Array.from({ length: 7 }, (_, i) => addDays(d.week, i)).map((day) => [day, d.shifts.filter((s) => s.day === day)]);
   return [dev && d.dev?.stopped ? h('section', { class: 'card glass alert' }, h('h2', {}, 'האפליקציה סגורה'), h('p', {}, d.dev.back ? `רק אתה נכנס לחדשה. האחרים יכולים לעבור לגרסה ${d.dev.back}.` : 'רק אתה נכנס. כל השאר רואים שיש תקלה.'), off ? null : h('button', { class: 'btn primary', onclick: startApp }, 'התקלה תוקנה, לפתוח לכולם')) : null,
-    knockCard(), newsCard(),
+    knockCard(), newsCard(), chatCard(),
     h('section', { class: 'hello' }, h('h2', {}, `שלום ${d.me.name}`), h('p', {}, dev ? 'אתה המתכנת. הכול פתוח בפניך' : boss ? 'אתה המנהל של הסידור' : leads && !mine ? 'אתה ראש צוות' : mine ? `בחרת ${mine === 1 ? 'משמרת אחת' : `${mine} משמרות`} בשבוע הזה` : 'עוד לא בחרת משמרות בשבוע הזה')),
     off ? null : h('button', { class: 'tile glass wide team-tile', onclick: () => openPay() }, icon('sum'), h('span', {}, h('strong', {}, boss ? 'סיכום עובדים' : 'השעות והשכר שלי'), h('small', {}, boss ? 'שעות, שכר וטיפים של כל עובד, לפי שבוע או חודש' : 'כמה עבדת וכמה הרווחת'))),
     leads && !off ? h('button', { class: 'tile glass wide team-tile', onclick: openGroup }, icon('team'), h('span', {}, h('strong', {}, 'הקבוצה שלי'), h('small', {}, 'העובדים שהמנהל שם בקבוצה שלך'))) : null,
@@ -607,7 +720,7 @@ function shiftBox(s, boss, state, off) {
   return h('div', { class: `shift slot ${mine ? 'mine' : ''}` },
     h('div', { class: 'top' }, h('b', {}, hoursOf(s)), h('span', { class: `tag ${left > 0 ? 'free' : ''}` }, left > 0 ? (left === 1 ? 'נשאר מקום אחד' : `נשארו ${left} מקומות`) : 'מלאה')),
     s.title ? h('div', {}, s.title) : null, h('small', {}, `נרשמו ${s.who.length} מתוך ${s.need}`),
-    h('div', { class: 'names' }, s.who.map((w) => h('span', { class: w.mine ? 'me' : '' }, w.mine ? `${w.name} (אתה)` : nameTag(w))), s.who.length ? null : h('small', {}, 'עוד אין אף אחד')),
+    h('div', { class: 'names' }, s.who.map((w) => nameLink(w.mine ? `${w.name} (אתה)` : nameTag(w), pageOf(w, s.day), w.mine ? 'me' : '')), s.who.length ? null : h('small', {}, 'עוד אין אף אחד')),
     boss ? (off ? null : h('button', { class: 'btn', onclick: () => editShift(s) }, 'עריכה ואנשים', why1('שעות, כמה צריך, ומי עובד')))
       : mine ? (free ? h('button', { class: 'btn danger', onclick: press }, 'לבטל את המשמרת שלי', why1('המקום יתפנה למישהו אחר')) : null)
       : free ? h('button', { class: `btn ${left > 0 ? 'primary' : ''}`, disabled: left <= 0, onclick: press }, left > 0 ? ['אני רוצה לעבוד', why1('המשמרת נרשמת על שמך מיד')] : 'המשמרת מלאה') : null);
@@ -631,7 +744,7 @@ function editShift(s, day = s?.day) {
       const el = to.length ? h('select', { 'aria-label': `להעביר את ${w.name} למשמרת אחרת`, onchange: async () => { if (el.value) { await act('move', { p_from: s.id, p_to: el.value, p_person: w.id }, 'המעבר למשמרת אחרת נשמר'); drawPeople(); } } }, h('option', { value: '' }, 'להעביר למשמרת אחרת...'), to.map((x) => h('option', { value: x.id }, `${dayName(x.day)}, ${hoursOf(x)} ${x.title}`))) : null;
       return el;
     };
-    people.replaceChildren(h('div', { class: 'label' }, `מי עובד (${cur.who.length} מתוך ${cur.need})`), ...cur.who.map((w) => h('div', {}, h('div', { class: 'row-top person' }, h('span', {}, nameTag(w)), h('button', { 'aria-label': `להסיר את ${w.name}`, onclick: () => change(w.id, false) }, icon('trash'))), move(w))), ...(cur.who.length < cur.need && out.length ? [add] : []));
+    people.replaceChildren(h('div', { class: 'label' }, `מי עובד (${cur.who.length} מתוך ${cur.need})`), ...cur.who.map((w) => h('div', {}, h('div', { class: 'row-top person' }, h('span', {}, nameLink(nameTag(w), pageOf(w, day))), h('button', { 'aria-label': `להסיר את ${w.name}`, onclick: () => change(w.id, false) }, icon('trash'))), move(w))), ...(cur.who.length < cur.need && out.length ? [add] : []));
   };
   const store = async (e) => {
     const b = e.currentTarget;
@@ -744,7 +857,7 @@ function onlineCard(alive) {
       const r = await call('online', { p_token: teamToken() }); if (!alive()) return;
       const l = (r.list || []).filter((p) => !p.mine);
       el.replaceChildren(h('h2', {}, r.error ? 'מחוברים עכשיו: לא ידוע' : `מחוברים עכשיו חוץ ממך: ${l.length === 1 ? 'מכשיר אחד' : `${l.length} מכשירים`}`),
-        ...(r.error ? [h('p', {}, why(r.error))] : l.length ? [...l.map((p) => line(p.name, p.label, RANK[p.role])), h('p', {}, 'כדאי לחכות עם "בדיקה שהשכר מוסתר".')] : [h('p', { class: 'quiet' }, 'אף אחד אחר לא מחובר. אפשר להריץ "בדיקה שהשכר מוסתר".')]),
+        ...(r.error ? [h('p', {}, why(r.error))] : l.length ? [...l.map((p) => line(nameLink(p.name, pageOfName(p.name)), p.label, RANK[p.role])), h('p', {}, 'כדאי לחכות עם "בדיקה שהשכר מוסתר".')] : [h('p', { class: 'quiet' }, 'אף אחד אחר לא מחובר. אפשר להריץ "בדיקה שהשכר מוסתר".')]),
         h('p', {}, 'מתעדכן לבד. מי שסגר את יומית יורד מכאן תוך חצי דקה. מי שאין לו אינטרנט לא מופיע.'));
     }
     if (alive()) clockId = setTimeout(look, 4000);
@@ -814,7 +927,7 @@ function openUsers() {
   };
   const one = (p) => {
     const boss = d.role === 'dev', top = isTop(p.role), can = boss || !top, hidden = p.role === 'dev' && !boss, w = top ? null : workerOf(p), x = about(p);
-    return h('div', { class: 'row user', 'data-id': p.id }, h('div', { class: 'who' }, h('b', {}, p.mine ? `${p.name} (אתה)` : nameTag(p)), badge(x), h('span', { class: `rank-tag ${p.role}` }, RANK[p.role])),
+    return h('div', { class: 'row user', 'data-id': p.id }, h('div', { class: 'who' }, hidden ? h('b', {}, nameTag(p)) : nameLink(p.mine ? `${p.name} (אתה)` : nameTag(p), () => openPay(p, undefined, load), 'strong-name'), badge(x), h('span', { class: `rank-tag ${p.role}` }, RANK[p.role])),
       hidden ? null : h('small', {}, `${p.phone ? `מכשיר רשום: ${p.phone}` : boss ? 'לא מחובר עכשיו לאף מכשיר' : 'אין מכשיר רשום'}${x?.seen ? `. נראה לאחרונה: ${whenText(x.seen)}` : ''}`),
       ...tries(p, x),
       p.role === 'worker' ? (p.groups.length ? p.groups.map((g) => h('div', {}, `קבוצה: ${g.name}, ראש צוות: ${g.leader || 'אין'}`)) : h('div', {}, 'לא בקבוצה')) : p.role === 'leader' ? h('div', {}, `מוביל את: ${p.groups.map((g) => g.name).join(', ')}`) : null,
@@ -827,7 +940,7 @@ function openUsers() {
   /* Workers that were added only on this phone, before there was one way to add. */
   const alone = () => { if (!onPhone()) return []; const map = whoIs(); return state.workers.filter((w) => !w.gone && !map[w.id]); };
   const loose = (l) => (l.length ? [h('h2', { class: 'users-head' }, `רק בטלפון הזה (${l.length})`), h('p', {}, 'רשומים כאן לשעות ושכר, אבל אין להם קוד והם לא בסידור. אם מישהו מהם כבר בשרת בשם אחר, חבר אותו ב"העברת שעות לשרת".'),
-    ...l.map((w) => h('div', { class: 'row user' }, h('div', { class: 'top' }, h('b', {}, w.name), h('small', {}, `${money(Math.round(w.rate * 100))} לשעה`)),
+    ...l.map((w) => h('div', { class: 'row user' }, h('div', { class: 'top' }, nameLink(w.name, () => openLocal(w.id, today().slice(0, 7)), 'strong-name'), h('small', {}, `${money(Math.round(w.rate * 100))} לשעה`)),
       menuRow('להוסיף לשרת', 'יופיע בסידור ותוכל ליצור לו קוד. השעות נשארות', () => openAdd(w), 'more'), menuRow('עריכה', 'שם, שכר, או להוריד מהרשימה', () => openWorker(w))))] : []);
   /* Above the list of the dev: who to look at first, because the list itself is by rank. */
   const notes = () => {
@@ -848,11 +961,11 @@ function openUsers() {
 const seesText = (g) => { const l = [g.shifts && 'משמרות', g.hours && 'שעות', g.wages && 'שכר'].filter(Boolean); return l.length ? `רואה: ${l.join(', ')}` : 'רואה רק את השמות'; };
 const toggle = (text, sub, on, press) => { const b = h('button', { class: 'item', role: 'switch', 'aria-checked': String(on), onclick: () => press() }, h('span', {}, text, h('small', {}, sub)), h('i', { class: 'switch' })); return b; };
 function openGroups() {
-  const list = h('div', {}), nameOf = (id) => { const p = T.data.people.find((x) => x.id === id); return p && nameTag(p); };
+  const list = h('div', {}), nameOf = (id) => { const p = T.data.people.find((x) => x.id === id); return p && nameLink(nameTag(p), pageOf(p)); };
   const fill = () => {
     if (!T.data?.groups) { win.close(); return; }
-    list.replaceChildren(...(T.data.groups.length ? T.data.groups.map((g) => h('button', { class: 'shift', onclick: () => editGroup(g, fill) }, h('div', { class: 'top' }, h('b', {}, g.name), h('span', { class: `tag ${g.leader ? 'free' : ''}` }, g.leader ? `ראש צוות: ${nameOf(g.leader)}` : 'אין ראש צוות')),
-      h('div', {}, g.members.length ? g.members.map(nameOf).join(', ') : 'עוד אין עובדים בקבוצה'), h('small', {}, seesText(g)))) : [h('p', {}, 'עוד אין קבוצות.')]));
+    list.replaceChildren(...(T.data.groups.length ? T.data.groups.map((g) => h('div', { class: 'shift' }, h('b', {}, g.name), h('div', { class: 'names' }, h('small', {}, g.leader ? 'ראש צוות:' : 'אין ראש צוות'), g.leader ? nameOf(g.leader) : null),
+      h('div', { class: 'names' }, h('small', {}, g.members.length ? 'עובדים:' : 'עוד אין עובדים בקבוצה'), g.members.map(nameOf)), h('button', { class: 'btn', onclick: () => editGroup(g, fill) }, 'עריכת הקבוצה', why1(seesText(g))))) : [h('p', {}, 'עוד אין קבוצות.')]));
   };
   const win = sheet('קבוצות וראשי צוות', h('div', {}, h('p', {}, 'ראש צוות רואה רק את העובדים שבקבוצה שלו, ורק את מה שתסמן.'), h('button', { class: 'btn primary', onclick: () => editGroup(null, fill) }, '+ קבוצה חדשה', why1('בוחרים ראש צוות, עובדים ומה הוא רואה')), list, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
   fill();
@@ -883,8 +996,8 @@ function editGroup(g, done) {
 }
 
 /* ---------- the entrance of the dev, and of the manager ---------- */
-const NEED_SERVER = 21; /* the version of setup.sql that this app needs */
-const HISTORY = ['24: שכר וטיפ בכל יום בסידור, סיכום לפי שבוע או חודש, וגרסה חדשה קודם למתכנת, אחר כך למנהל ורק אז לכולם', '23: הודעות של משתמש הבדיקה מגיעות רק למתכנת, עם הסימון בדיקה', '22: דף לכל עובד, תיקון שם ומשמרת, ואיחוד של שמות כפולים', '21: סיכום עובדים, טבלה אחת לכל חודש', '20: צור קוד והחלף קוד לכל עובד, המשמרות של כל עובד ברשימה, ותיקונים למשמרות של דצמבר', '19: הודעות שטופלו עוברות לרשימה נפרדת, וקוד ניסיון למתכנת', '18: הגרסה של כל משתמש, ואזהרה על ניסיון כניסה ממכשיר אחר', '17: סידור נקי לפי ימים, מקומות עבודה משותפים, הודעות על תקלות וחזרה זמנית לגרסה קודמת', '16: תפריטים, צבע אחד, מי מחובר עכשיו והודעת גרסה חדשה', '15: כל הניהול במקום אחד, ודרך אחת להוסיף עובד', '14: גרסה חדשה יוצאת קודם רק למתכנת', '13: כל המשתמשים, מכשיר אחד לכל קוד, ועצירת האפליקציה', '12: התנתקות מהחשבון בהגדרות', '11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
+const NEED_SERVER = 22; /* the version of setup.sql that this app needs */
+const HISTORY = ['25: דף עובד מכל שם, צ\'אט בתוך הודעה על תקלה, והתראות לטלפון', '24: שכר וטיפ בכל יום בסידור, סיכום לפי שבוע או חודש, וגרסה חדשה קודם למתכנת, אחר כך למנהל ורק אז לכולם', '23: הודעות של משתמש הבדיקה מגיעות רק למתכנת, עם הסימון בדיקה', '22: דף לכל עובד, תיקון שם ומשמרת, ואיחוד של שמות כפולים', '21: סיכום עובדים, טבלה אחת לכל חודש', '20: צור קוד והחלף קוד לכל עובד, המשמרות של כל עובד ברשימה, ותיקונים למשמרות של דצמבר', '19: הודעות שטופלו עוברות לרשימה נפרדת, וקוד ניסיון למתכנת', '18: הגרסה של כל משתמש, ואזהרה על ניסיון כניסה ממכשיר אחר', '17: סידור נקי לפי ימים, מקומות עבודה משותפים, הודעות על תקלות וחזרה זמנית לגרסה קודמת', '16: תפריטים, צבע אחד, מי מחובר עכשיו והודעת גרסה חדשה', '15: כל הניהול במקום אחד, ודרך אחת להוסיף עובד', '14: גרסה חדשה יוצאת קודם רק למתכנת', '13: כל המשתמשים, מכשיר אחד לכל קוד, ועצירת האפליקציה', '12: התנתקות מהחשבון בהגדרות', '11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
 /* What everyone has, what waits for the dev, and the way between them. */
 function openVersions() {
   const box = h('div', {}); let live = null, next = null, failed = false;
@@ -900,7 +1013,7 @@ function openVersions() {
       waits && a.manager < next ? h('button', { class: 'btn', onclick: async () => { if (await ask(`לתת למנהל את גרסה ${next}?`, 'הוא יראה למעלה כפתור למעבר אליה, ויבדוק לפני כולם. ראשי הצוות והעובדים יישארו בגרסה הרגילה.', 'כן, לתת למנהל')) to(next, `המנהל יכול לפתוח את גרסה ${next}`); } }, `לתת גם למנהל את גרסה ${next}`, why1('העובדים לא יקבלו אותה')) : null,
       a.manager > a.all ? h('button', { class: 'btn', onclick: async () => { if (await ask('להחזיר את המנהל לגרסה הרגילה?', 'שום דבר לא נמחק. הוא יעבור לבד לגרסה שיש לכולם.', 'כן, להחזיר')) to(a.all, 'המנהל חוזר לגרסה הרגילה'); } }, 'להחזיר את המנהל לגרסה הרגילה') : null) : '',
     NEXT ? h('section', { class: 'card glass' }, h('h2', {}, 'סיימת לבדוק?'), h('p', {}, 'כתוב ל-Claude שבדקת. הוא ישאל אם להוציא לכולם, לתקן משהו קודם, או לתת קודם רק למנהל.')) : '',
-    h('section', { class: 'card glass' }, h('h2', {}, 'מי באיזו גרסה'), d.phones.map((p) => line(p.role && p.name !== RANK[p.role] ? `${p.name}, ${RANK[p.role]}` : p.name, p.label, p.app ? `גרסה ${p.app}` : 'לא ידוע')), line('השרת', d.server < NEED_SERVER ? 'כדאי להריץ שוב את setup.sql' : '', String(d.server))),
+    h('section', { class: 'card glass' }, h('h2', {}, 'מי באיזו גרסה'), d.phones.map((p) => line(nameLink(p.role && p.name !== RANK[p.role] ? `${p.name}, ${RANK[p.role]}` : p.name, pageOfName(p.name)), p.label, p.app ? `גרסה ${p.app}` : 'לא ידוע')), line('השרת', d.server < NEED_SERVER ? 'כדאי להריץ שוב את setup.sql' : '', String(d.server))),
     h('section', { class: 'card glass' }, h('details', {}, h('summary', {}, 'מה היה בכל גרסה'), HISTORY.map((t) => h('p', {}, t)))));
   };
   const win = sheet('גרסאות', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
@@ -913,7 +1026,7 @@ function openManage() {
   const fill = () => {
     if (!isBoss()) { win.close(); return; }
     const d = T.data.dev, boss = T.data.people.find((p) => p.role === 'manager');
-    const messages = wideTile(T.news ? `הודעות מהמשתמשים (${T.news} חדשות)` : 'הודעות מהמשתמשים', d ? 'מי כתב, מה התקלה, ומה מצב הטיפול' : 'מי כתב, מה התקלה, ומה מצב הטיפול בה', 'bell', openReports, T.news ? 'main' : '');
+    const messages = wideTile(d && T.news ? `הודעות מהמשתמשים (${T.news} חדשות)` : 'הודעות מהמשתמשים', d ? 'מי כתב, מה התקלה, צ\'אט ושגיאות' : 'מי כתב, מה התקלה, ומה מצב הטיפול בה', 'bell', openReports, d && T.news ? 'main' : '');
     box.replaceChildren(
       d ? part('משתמשים', h('div', { class: 'tiles menu-tiles' }, wideTile('כל המשתמשים', knocked() ? 'מישהו ניסה להיכנס ממכשיר אחר' : 'מי באיזו גרסה, ומי ניסה להיכנס ממכשיר אחר', 'team', openUsers, knocked() ? 'knock' : ''))) : '',
       d && !DEMO ? part('לראות מה אחרים רואים', h('div', { class: 'tiles menu-tiles' }, wideTile('קוד ניסיון', 'ליומית שנייה: בתור עובד, ראש צוות או מנהל', 'phone', openTrial))) : '',

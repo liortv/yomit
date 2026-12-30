@@ -327,3 +327,15 @@ span.state.doing { background: var(--gold); color: #241A00; } span.state.done { 
 .sums .rest th { color: var(--dim); font-size: 16px; font-weight: 400; } .sums tfoot th, .sums tfoot td { border-top: 2px solid var(--mint); color: var(--mint); font-weight: 700; }
 @media (max-width: 350px) { .sums th, .sums td { padding-inline: 2px; } .sums td { font-size: 15px; } }
 .time.plain-time { grid-template-columns: 1fr 12px 1fr; } .shift .btn { margin-top: 10px; } .error .btn { margin-top: 10px; }
+
+/* ---------- a name that opens the page of the worker ---------- */
+.name-link { overflow: visible; max-width: 100%; padding: 6px 0; margin: -6px 0; text-align: start; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--mint); -webkit-user-select: none; user-select: none; }
+.strong-name { font-weight: 700; } .who .strong-name { min-width: 0; font-size: 21px; overflow-wrap: anywhere; } .top > .strong-name { min-width: 0; }
+.names .name-link { min-height: 40px; margin: 0; padding: 3px 12px; border-radius: 14px; background: var(--faint); border: 1px solid var(--line); } .names .name-link.me { background: var(--mint); text-decoration-color: currentColor; }
+.names > small { align-self: center; } .shift.go { cursor: pointer; } button.shift-place { width: 100%; min-height: 40px; padding: 0; text-align: start; }
+
+/* ---------- the talk about a message ---------- */
+.talk { display: flex; flex-direction: column; gap: 10px; margin: 14px 0; } .msg { align-self: flex-end; max-width: 86%; padding: 10px 14px; border-radius: 18px; background: var(--faint); border: 1px solid var(--line); }
+.msg.me { align-self: flex-start; background: rgb(13 124 96 / .55); border-color: var(--mint); } .msg p { margin: 0; } .msg small { display: block; margin-top: 4px; color: var(--dim); font-size: 14px; }
+.btn.hot { border: 2px solid var(--gold); background: rgb(242 185 59 / .2); } .message .top .strong-name { min-width: 0; }
+.tag.late { flex: none; margin-inline-start: 6px; } .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; } .tags .tag.late { margin: 0; }

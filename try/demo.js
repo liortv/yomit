@@ -9,7 +9,7 @@ const DEMO = location.hash === '#demo';
    so it never reads or changes what the regular icon keeps, even if the phone gives both icons the same storage. */
 const TRY = /\/try\/(index\.html)?$/.test(location.pathname), keyOf = (key) => (TRY ? key.replace(/^yomit\./, 'yomit.try.') : key);
 const FAKE = new Map();
-const B = { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], places: [], reports: [], knocks: [], back: null, mine: {}, stopped: false, on: true, sneak: false, tools: false, news: [], n: 0, last: {}, gone: false, timer: 0 };
+const B = { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], places: [], reports: [], chats: [], knocks: [], back: null, mine: {}, stopped: false, on: true, sneak: false, tools: false, news: [], n: 0, last: {}, gone: false, timer: 0 };
 let realFetch = window.fetch.bind(window);
 if (DEMO) window.fetch = () => Promise.reject(new TypeError('demo'));
 
@@ -34,6 +34,7 @@ function demoTake(shift, person, boss) {
   if (!boss && started(s)) return { error: 'past' };
   if (inside(s).some((k) => k.person === person)) return { ok: true };
   if (inside(s).length >= s.need) return { error: 'full' };
+  if (B.picks.some((k) => k.person === person && B.shifts.find((x) => x.id === k.shift).day === s.day) || B.hours.some((x) => x.person === person && x.day === s.day)) return { error: 'twice' };
   if (clash(s, person)) return { error: 'overlap' };
   B.picks.push({ shift, person });
   return { ok: true };
@@ -84,22 +85,26 @@ function demoRanks() {
   for (const g of B.groups) g.members = g.members.filter((id) => personOf(id)?.active && personOf(id).role === 'worker');
 }
 const demoLet = () => B.allow || { all: VERSION, manager: VERSION };
+/* The talk about a message: only the dev and whoever wrote it. */
+const demoTalk = (report) => B.chats.filter((c) => c.report === report), demoSide = (me, report) => { const x = B.reports.find((y) => y.id === report); return !x ? null : me.role === 'dev' ? (x.person === me.id ? null : 'dev') : x.person === me.id ? 'sender' : null; };
 const DEMO_WORKER = {
   report_add({ p_id, p_text, p_app }, me) { if (!B.reports.some((x) => x.id === p_id)) B.reports.unshift({ id: p_id, person: me.id, text: p_text, app: p_app, at: demoNow(), state: 'new', [me.role]: true }); return { ok: true }; },
-  reports(args, me) { const all = isTop(me.role); return { ok: true, all, can: me.role === 'dev', list: B.reports.filter((x) => all || x.person === me.id).map((x) => ({ id: x.id, at: x.at, app: x.app, text: x.text, state: x.state, mine: x.person === me.id, name: all ? personOf(x.person).name : null, role: all ? personOf(x.person).role : null, fresh: all && !x[me.role] })) }; },
+  reports(args, me) { const all = isTop(me.role); return { ok: true, all, can: me.role === 'dev', list: B.reports.filter((x) => all || x.person === me.id).map((x) => ({ id: x.id, at: x.at, app: x.app, text: x.text, state: x.state, mine: x.person === me.id, name: all ? personOf(x.person).name : null, role: all ? personOf(x.person).role : null, fresh: all && !x[me.role], chat: demoSide(me, x.id) ? { n: demoTalk(x.id).length, wait: demoTalk(x.id).filter((c) => !c.seen && c.dev !== (me.role === 'dev')).length } : null })) }; },
+  chat({ p_report }, me) { const side = demoSide(me, p_report); if (!side) return { error: 'private' }; for (const c of demoTalk(p_report)) if (c.dev !== (side === 'dev')) c.seen = true; return { ok: true, list: demoTalk(p_report).map(({ dev, report, ...c }) => ({ ...c, mine: dev === (side === 'dev') })) }; },
+  chat_add({ p_id, p_report, p_text }, me) { const side = demoSide(me, p_report); if (!side) return { error: 'private' }; if (!B.chats.some((c) => c.id === p_id)) B.chats.push({ id: p_id, report: p_report, dev: side === 'dev', text: p_text, at: demoNow(), seen: false }); return { ok: true }; },
   pick({ p_shift }, me) { if (B.sneak) demoSneak(p_shift, me.id); return demoTake(p_shift, me.id, false); },
   unpick: ({ p_shift }, me) => demoDrop(p_shift, me.id),
   /* Who gets which row. On the real server the database itself does this. */
   pay({ p_month }, me) {
     const m = p_month.slice(0, 7), boss = isTop(me.role), hours = demoLed(me, 'hours'), wages = demoLed(me, 'wages');
     return { ok: true, role: me.role, month: `${m}-01`, viewers: B.groups.filter((g) => g.leader && g.hours && g.members.includes(me.id)).map((g) => ({ name: personOf(g.leader).name, hours: true, wages: g.wages })),
-      rows: B.hours.filter((x) => x.day.startsWith(m) && (boss || x.person === me.id || hours.has(x.person))).sort((a, b) => a.day.localeCompare(b.day)).map(({ source, ...x }) => ({ id: source, ...x, mine: x.person === me.id, ...(boss || x.person === me.id || wages.has(x.person) ? {} : { rate: null, tip: null }) })),
+      rows: B.hours.filter((x) => x.day.startsWith(m) && (boss || x.person === me.id || hours.has(x.person))).sort((a, b) => a.day.localeCompare(b.day)).map(({ source, at, ...x }) => ({ id: source, ...x, ...(boss ? { source } : {}), ...(x.added ? { undo: Date.now() - at < 864e5 } : {}), mine: x.person === me.id, ...(boss || x.person === me.id || wages.has(x.person) ? {} : { rate: null, tip: null }) })),
       tips: boss ? B.tips.filter((t) => t.day.startsWith(m) && t.amount) : [] };
   },
   /* The same for any dates. A leader gets only their own here. */
   span({ p_from, p_to }, me) {
     const boss = isTop(me.role), now = (x) => x.day >= p_from && x.day <= p_to;
-    return { ok: true, role: me.role, from: p_from, to: p_to, viewers: DEMO_WORKER.pay({ p_month: p_from }, me).viewers, rows: B.hours.filter((x) => now(x) && (boss || x.person === me.id)).sort((a, b) => a.day.localeCompare(b.day)).map(({ source, ...x }) => ({ id: source, ...x, mine: x.person === me.id })), tips: boss ? B.tips.filter((t) => now(t) && t.amount) : [] };
+    return { ok: true, role: me.role, from: p_from, to: p_to, viewers: DEMO_WORKER.pay({ p_month: p_from }, me).viewers, rows: B.hours.filter((x) => now(x) && (boss || x.person === me.id)).sort((a, b) => a.day.localeCompare(b.day)).map(({ source, at, ...x }) => ({ id: source, ...x, ...(boss ? { source } : {}), ...(x.added ? { undo: Date.now() - at < 864e5 } : {}), mine: x.person === me.id })), tips: boss ? B.tips.filter((t) => now(t) && t.amount) : [] };
   },
   team({ p_week }, me) {
     const groups = B.groups.filter((g) => isTop(me.role) || g.leader === me.id), can = isTop(me.role) ? new Set(groups.flatMap((g) => g.members)) : demoLed(me, 'shifts');
@@ -107,9 +112,25 @@ const DEMO_WORKER = {
       shifts: B.shifts.filter((s) => s.week === weekOf(p_week)).sort((a, b) => (a.day + a.starts).localeCompare(b.day + b.starts)).flatMap((s) => inside(s).filter((k) => can.has(k.person)).map((k) => ({ person: k.person, day: s.day, starts: s.starts, ends: s.ends, title: s.title }))) };
   },
 };
+/* A shift that the worker adds, like on the real server. */
+Object.assign(DEMO_WORKER, {
+  add_places: () => ({ ok: true, list: B.places.filter((x) => !x.gone).map((x) => ({ id: x.id, name: x.name })) }),
+  shift_add({ p_id, p_day, p_place, p_min, p_starts, p_ends }, me) {
+    if (isTop(me.role)) return { error: 'rank' };
+    const at = (t) => +t.slice(0, 2) * 60 + +t.slice(3), min = p_starts && p_ends ? (at(p_ends) - at(p_starts) + 1440) % 1440 : p_min, source = `w${p_id}/r`; if (!goodDate(p_day) || !(min >= 1 && min <= 1440)) return { error: 'bad' };
+    if (p_day > today() || p_day < addDays(today(), -90)) return { error: 'day' };
+    if (B.hours.some((x) => x.source === source)) return { ok: true }; if (B.hours.some((x) => x.person === me.id && x.day === p_day)) return { error: 'twice' };
+    const last = B.hours.filter((x) => x.person === me.id && x.rate).sort((a, b) => b.day.localeCompare(a.day))[0];
+    B.hours.push({ source, at: Date.now(), shift: `w${p_id}`, person: me.id, name: me.name, place: B.places.find((x) => x.id === p_place)?.name || '', day: p_day, min, rate: last?.rate || 0, tip: null, added: true, late: p_day < today(), ...(p_starts ? { starts: p_starts, ends: p_ends } : {}) }); return { ok: true };
+  },
+  shift_cancel({ p_hour }, me) { const x = B.hours.find((y) => y.source === p_hour && y.added && (y.person === me.id || isTop(me.role))); if (!x) return { error: 'gone' }; B.hours = B.hours.filter((y) => y !== x); return { ok: true }; },
+});
+const demoTwice = (x, not) => B.hours.some((y) => y.person && y.person === x.person && y.day === x.day && y.source !== x.source && !not.includes(y.source));
 const demoShape = (shift) => JSON.stringify([B.tips.find((t) => t.shift === shift)?.amount, B.hours.filter((x) => x.shift === shift).map((x) => [x.source, x.min, x.person]).sort()]);
 const DEMO_BOSS = {
+  added: () => ({ ok: true, rows: [] }),
   hours_save({ p_rows, p_tips, p_remove }) {
+    const two = p_rows.filter((x) => { const old = B.hours.find((y) => y.source === x.source); return !(old && old.person === x.person && old.day === x.day) && demoTwice(x, p_remove); }); if (two.length) return { error: 'twice', list: two.map((x) => ({ name: x.name, day: x.day })) };
     const shifts = [...new Set([...p_rows, ...p_tips].map((x) => x.shift).concat(p_remove.map((k) => k.split('/')[0])))], was = shifts.map(demoShape);
     for (const r of p_rows) { const old = B.hours.find((x) => x.source === r.source); if (old) Object.assign(old, r); else B.hours.push({ ...r, tip: null }); }
     for (const t of p_tips) { B.tips = B.tips.filter((x) => x.shift !== t.shift); B.tips.push({ ...t }); }
@@ -169,8 +190,10 @@ const DEMO_BOSS = {
     for (const g of B.groups) { if (g.leader === f.id) g.leader = isTop(t.role) ? null : t.id; if (g.members.includes(f.id)) g.members = [...new Set(g.members.map((id) => (id === f.id ? t.id : id)))].filter((id) => !isTop(personOf(id).role)); g.members = g.members.filter((id) => id !== g.leader); }
     f.active = false; for (const d of B.devices) if (d.person === f.id) d.status = 'off'; demoRanks(); return { ok: true, n, name: t.name };
   },
-  hour_fix({ p_hour, p_min, p_day, p_person }) {
+  hour_fix({ p_hour, p_min, p_day, p_person, p_rate }) {
     const x = B.hours.find((y) => y.source === p_hour), p = p_person ? personOf(p_person) : null; if (!x || (p_person && !p?.active)) return { error: 'gone' };
+    if ((p_day && p_day !== x.day) || (p && p.id !== x.person)) { const all = B.hours.filter((y) => y.shift === x.shift).map((y) => ({ ...y, day: p_day || y.day, person: y === x && p ? p.id : y.person })); if (all.some((y) => demoTwice(y, all.map((z) => z.source)))) return { error: 'twice' }; }
+    if (p_rate && !x.rate) x.rate = p_rate; if (p_min && p_min !== x.min) { delete x.starts; delete x.ends; }
     if (p && p.id !== x.person) { if (B.hours.some((y) => y !== x && y.shift === x.shift && y.person === p.id)) return { error: 'inside' }; x.person = p.id; x.name = p.name; }
     if (p_min) x.min = p_min; if (p_day) for (const y of [...B.hours, ...B.tips]) if (y.shift === x.shift) y.day = p_day; return { ok: true };
   },
@@ -227,6 +250,7 @@ const DEMO_BOSS = {
 };
 const demoStrong = (c) => !!c && c.length >= 10 && /[a-z]/.test(c) && /\d/.test(c) && new Set(c).size >= 6;
 const DEMO_DEV = {
+  crashes: () => ({ ok: true, list: [] }),
   /* The bots are not real phones, so two of them are shown as if they are open now. */
   online({ p_token }) { const me = B.devices.find((d) => d.token === p_token).person; return { ok: true, list: B.people.filter((p) => p.active && (p.id === me || !isTop(p.role))).slice(0, 3).map((p) => ({ name: p.name, role: p.role, label: B.devices.findLast((d) => d.person === p.id && d.status === 'ok')?.label || 'אנדרואיד', mine: p.id === me })) }; },
   watch() { return { ok: true, people: B.people.filter((p) => p.active).map((p) => { const y = B.devices.findLast((x) => x.person === p.id && x.status === 'ok') || B.devices.findLast((x) => x.person === p.id); return { id: p.id, app: y ? y.app || VERSION - (B.people.indexOf(p) % 4 === 3 ? 1 : 0) : null, on: y?.status === 'ok', seen: y ? demoNow() : null, until: 1, knocks: B.knocks.filter((k) => k.person === p.id).map(({ person, ...k }) => k) }; }) }; },
@@ -255,7 +279,7 @@ async function demoCall(fn, args) {
 /* ---------- the workers that are not real ---------- */
 const demoMe = () => B.devices.find((d) => d.token === read(KEY_TEAM))?.person || B.asking;
 const botsFree = () => B.people.filter((p) => p.bot && p.active && p.id !== demoMe());
-const canTake = (s) => botsFree().filter((p) => !inside(s).some((k) => k.person === p.id) && !clash(s, p.id));
+const canTake = (s) => botsFree().filter((p) => !inside(s).some((k) => k.person === p.id) && !clash(s, p.id) && !B.picks.some((k) => k.person === p.id && B.shifts.find((x) => x.id === k.shift).day === s.day) && !B.hours.some((x) => x.person === p.id && x.day === s.day));
 const choosable = () => B.shifts.filter((s) => B.weeks[s.week] === 'open' && !started(s));
 const oneOf = (list) => list[Math.floor(Math.random() * list.length)];
 const shiftName = (s) => `${dayName(s.day).split(',')[0]} ${s.title || hoursOf(s)}`;
@@ -306,7 +330,7 @@ async function demoSteal() {
   const me = personOf(demoMe()), t = teamToken(), led = demoLed(me), month1 = { p_token: t, p_month: `${today().slice(0, 7)}-01` }, rows = [];
   const row = (text, good) => rows.push(h('div', { class: `line proof ${good ? '' : 'bad'}` }, h('span', {}, text), h('b', {}, good ? '✓ נחסם' : '✗ נכשל')));
   const other = B.people.find((p) => p.bot && p.active && p.role === 'worker' && p.id !== me.id && !led.has(p.id)), dev = B.people.find((p) => p.role === 'dev');
-  let end;
+  let end; const talk1 = B.reports.find((x) => x.person !== me.id); if (talk1) row('לקרוא צ\'אט של מישהו אחר עם המתכנת', (await call('chat', { p_token: t, p_report: talk1.id })).error);
   if (me.role === 'manager') {
     row('למנות מנהל אחר', (await call('manager_set', { p_token: t, p_person: other.id })).error);
     row('להחליף את הקוד של המתכנת', (await call('person_code', { p_token: t, p_person: dev.id })).error);
@@ -395,7 +419,7 @@ async function demoAllowed() {
 /* One press, and nothing is left: the people, the shifts, the wages, and the pretend server itself. */
 function demoWipe() {
   clearInterval(B.timer); FAKE.clear(); state = blank(); newsBox.el = null;
-  Object.assign(B, { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], places: [], reports: [], knocks: [], back: null, mine: {}, stopped: false, news: [], last: {}, asking: null, allow: null, gone: true });
+  Object.assign(B, { people: [], devices: [], weeks: {}, shifts: [], picks: [], backups: [], hours: [], tips: [], groups: [], places: [], reports: [], chats: [], knocks: [], back: null, mine: {}, stopped: false, news: [], last: {}, asking: null, allow: null, gone: true });
   T.turn++; T.data = null; T.week = null; T.note = ''; T.offline = '';
   layers.splice(1); draw(); window.scrollTo(0, 0); sync();
 }
@@ -441,6 +465,8 @@ function demoWorld() {
   const group = (name, [leader, ...members], wages) => ({ id: demoId(), name, leader: leader.id, members: members.map((p) => p.id), shifts: true, hours: true, wages });
   B.groups = [group('צוות בוקר', early, false), group('צוות ערב', late, true)]; demoRanks();
   B.knocks = [{ person: early[1].id, device: 'אייפון', n: 2, at: demoNow(), fresh: true }, { person: early[1].id, device: 'מחשב', n: 1, at: `T21:40`, fresh: false }]; demoHot();
+  const told = { id: demoId(), person: early[0].id, text: 'לחצתי על "אני רוצה לעבוד" ולא קרה כלום', app: VERSION, at: demoNow(), state: 'new' }; B.reports = [told];
+  B.chats = [{ id: demoId(), report: told.id, dev: false, text: 'זה קרה לי גם אתמול', at: demoNow(), seen: false }];
   B.news = ['הבוטים מתחילים לבחור...']; T.week = now; T.anyway = true;
   write(KEY_TEAM, B.mine[dev.id]); B.asking = dev.id;
 }

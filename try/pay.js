@@ -6,9 +6,191 @@ const KEY_SENT = 'yomit.sent', KEY_SENTMAP = 'yomit.sentmap';
 const isBoss = () => isTop(T.data?.me?.role);
 const agorot = (text) => { const n = typed(text); return n === null ? 0 : Math.round(n * 100); };
 const wageOf = (r) => pay(r.min, (r.rate || 0) / 100);
-const payLine = (r) => h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, dayName(r.day)), h('strong', {}, money(wageOf(r) + (r.tip || 0)))), h('div', {}, [r.place, `${clock(r.min)} שעות`, `${money(r.rate)} לשעה`].filter(Boolean).join(', ')), r.tip ? h('div', {}, `כולל טיפ ${money(r.tip)}`) : null);
 const payTotal = (rows, tips) => { const wages = rows.reduce((n, r) => n + wageOf(r), 0); return { min: rows.reduce((n, r) => n + r.min, 0), wages, tips, all: wages + tips }; };
 const tipsOf = (rows) => rows.reduce((n, r) => n + (r.tip || 0), 0);
+
+/* ---------- the page of a worker, from every place where the name is written ---------- */
+/* A name that can be pressed. Without a page that this person may see, it is only a name. */
+const nameLink = (text, open, cls = '') => (open ? h('button', { type: 'button', class: `name-link ${cls}`, onclick: (e) => { e.stopPropagation(); open(); } }, text) : h('span', { class: cls }, text));
+/* What opens after a press on this name, or null. The dev and the manager have a page for everyone, a worker only for themselves, and a leader for
+   whoever the manager allowed. This only saves a press that leads nowhere: what comes back is decided by the server.
+   p: { id } on the phone of the dev and the manager, and only a name on the others. day: which month to open. */
+function pageOf(p, day = today()) {
+  const me = T.data?.me; if (!me || !p) return null;
+  const span1 = monthSpan(day.slice(0, 7));
+  if (isTop(me.role)) { const x = (T.data.people || []).find((y) => (p.mine ? y.mine : y.id === p.id)); return x ? () => openPay(x, span1) : null; }
+  if (p.mine) return () => openPay(undefined, span1);
+  const x = me.role === 'leader' && !p.tag ? memberOf((y) => sameName(y.name, p.name)) : null;
+  return x ? () => openMember(x, day) : null;
+}
+/* The same for lists where the server sends only a name. Two with one name: nobody is guessed. */
+const pageOfName = (name) => { const l = (T.data?.people || []).filter((p) => sameName(p.name, name)); return l.length === 1 ? pageOf(l[0]) : null; };
+/* Someone from the groups of this leader, with everything that the manager allowed to see. Not one, or more than one: null. */
+function memberOf(is) {
+  const out = new Map();
+  if (T.led?.token === teamToken()) for (const g of T.led.groups) for (const y of g.members) if (is(y)) { const was = out.get(y.id) || y; out.set(y.id, { ...was, shifts: was.shifts || g.shifts, hours: was.hours || g.hours, wages: was.wages || g.wages }); }
+  const l = [...out.values()]; return l.length === 1 && (l[0].shifts || l[0].hours || l[0].wages) ? l[0] : null;
+}
+async function loadLed() {
+  const token = teamToken(), week = T.data?.week, g = await call('team', { p_token: token, p_week: week });
+  if (token !== teamToken() || g.error) return;
+  const now = { token, groups: g.groups }; if (JSON.stringify(now) === JSON.stringify(T.led)) return;
+  T.led = now; redrawTeam();
+}
+const nDays = (n) => (n === 1 ? 'יום אחד' : `${n} ימים`), daysIn = (rows) => new Set(rows.map((x) => x.day)).size, shiftsIn = (rows) => new Set(rows.map((x) => x.shift)).size;
+/* The short summary of a page: how many days, and where. */
+function placeLines(rows) {
+  const by = new Map(); for (const x of rows) { const k = x.place || 'בלי מקום'; by.set(k, [...(by.get(k) || []), x]); }
+  return h('section', { class: 'card glass' }, h('h2', {}, 'כמה ואיפה'), line('ימי עבודה', '', String(daysIn(rows))), line('משמרות', '', String(shiftsIn(rows))),
+    [...by].sort((a, b) => b[1].length - a[1].length).map(([k, l]) => line(k, nDays(daysIn(l)), `${clock(l.reduce((n, x) => n + x.min, 0))} שעות`)));
+}
+/* Hours that are on this phone, and are not on the server or changed after they were sent. They are counted, and the worker does not see them yet. */
+function waitNote(rows, send) {
+  const n = shiftsIn(rows.filter((x) => x.wait)); if (!n) return null;
+  return h('section', { class: 'card glass alert-box' }, h('h2', {}, 'יש שעות שעוד לא בשרת'), h('p', {}, `${n === 1 ? 'משמרת אחת כאן עוד לא עברה' : `${n} משמרות כאן עוד לא עברו`} לשרת, או השתנו מאז. הן נספרות כאן, והעובד עוד לא רואה אותן.`), isBoss() ? h('button', { class: 'btn', onclick: send }, 'העברת שעות לשרת', why1('רק אחרי שתאשר')) : null);
+}
+/* ---------- one list: what is on the server and what is on this phone ---------- */
+/* The phone where the hours are written. */
+const holds = () => (DEMO ? isBoss() : ready && (!teamToken() || isTop(myRole())));
+/* The rows of the server for these dates, with everything that this phone has and the server does not have yet, or has differently. So the page of a
+   worker and the table are the same from every place. wait: not sent yet. far: the server has it. phone: the id of the shift on this phone.
+   A tip that was shared counts only as long as the shift is the same on both sides, because the server shares it again after a change. */
+function withPhone(r, s, hold = holds()) {
+  if (!hold) return { ...r, rows: r.rows.map((x) => ({ ...x, far: true })), tips: r.tips.map((t) => ({ ...t, far: true })) };
+  const link = whoIs(), job = toSend(link), waits = new Set(job.rows.map((x) => x.source)), there = new Map(r.rows.map((x) => [x.source, x])), here = new Set(), rows = [], tips = [];
+  for (const y of state.shifts) {
+    for (const w of y.rows) here.add(`${y.id}/${w.id}`);
+    if (y.date < s.from || y.date > s.to) continue;
+    const far = r.tips.find((t) => t.shift === y.id), amount = Math.round((y.tip || 0) * 100), on = (w) => there.get(`${y.id}/${w.id}`);
+    const same = (far?.amount || 0) === amount && r.rows.filter((x) => x.shift === y.id).length === y.rows.length && y.rows.every((w) => on(w)?.min === w.min);
+    for (const w of y.rows) {
+      const x = on(w), source = `${y.id}/${w.id}`, person = link[w.workerId] || x?.person || null, time = (x?.starts ? x : y.add?.starts && y.add.min === w.min ? y.add : null);
+      rows.push({ id: x?.id || source, source, shift: y.id, person, key: !person && w.workerId ? `phone ${w.workerId}` : null, name: w.workerId ? worker(w.workerId)?.name || '' : '', place: y.placeId ? placeName(y.placeId) : '', day: y.date, min: w.min, rate: Math.round(w.rate * 100),
+        tip: same ? x.tip : null, added: !!y.add || !!x?.added, late: !!(y.add?.late || x?.late), ...(time && (!x || x.min === w.min) ? { starts: time.starts, ends: time.ends } : {}), wait: waits.has(source), far: !!x, phone: y.id });
+    }
+    if (amount) tips.push({ shift: y.id, day: y.date, place: y.placeId ? placeName(y.placeId) : '', amount, far: !!far && same });
+  }
+  /* What only the server has, for example from the phone of the other one. What was deleted here waits to be sent, and is not counted. */
+  const cut = new Set(job.remove), cutTips = new Set(job.goneTips.map((t) => t.shift));
+  for (const x of r.rows) if (!here.has(x.source) && !cut.has(x.source)) rows.push({ ...x, far: true });
+  for (const t of r.tips) if (!cutTips.has(t.shift) && !state.shifts.some((y) => y.id === t.shift)) tips.push({ ...t, far: true });
+  return { ...r, hold, rows: rows.sort((a, b) => a.day.localeCompare(b.day)), tips: tips.sort((a, b) => a.day.localeCompare(b.day)) };
+}
+/* The page of a worker from the screens of the hours on this phone. It is the same page as from everywhere else. */
+function openLocal(id, m) {
+  topPhone(); openPay(onServer(id) || { id: null, name: workerName(id), only: `phone ${id}` }, monthSpan(m), undefined, true);
+}
+const onServer = (id) => { const link = whoIs()[id]; return link ? serverPeople().find((x) => x.id === link) : undefined; };
+const TWICE = 'כבר קיימת משמרת בתאריך הזה';
+const twiceText = (list) => `${TWICE}${list?.length ? `: ${list.map((x) => `${x.name || 'בלי שם'}, ${dayName(x.day)}`).join('. ')}` : ''}.`;
+
+/* ---------- a shift that the worker adds ---------- */
+/* Only for whoever is asking. The server decides whose it is, what the wage is, and whether there already is one on that date. */
+const canAdd = () => !!T.data?.me && !isTop(T.data.me.role) && !T.offline;
+function openAdd1() {
+  const id = crypto.randomUUID?.() || hex(crypto.getRandomValues(new Uint8Array(16))).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5'), first = addDays(today(), -90);
+  const date = h('input', { type: 'date', id: 'a-date', min: first, max: today(), onchange: () => show() }), place1 = h('select', { id: 'a-place', onchange: () => { error.textContent = ''; } }, h('option', { value: '' }, 'טוען מקומות...'));
+  const starts = h('input', { type: 'time', id: 'a-from', oninput: () => show() }), ends = h('input', { type: 'time', id: 'a-to', oninput: () => show() });
+  const hour = h('select', { 'aria-label': 'שעות', onchange: () => show() }, Array.from({ length: 25 }, (_, i) => h('option', { value: String(i) }, String(i)))), minute = h('select', { 'aria-label': 'דקות', onchange: () => show() }, Array.from({ length: 12 }, (_, i) => h('option', { value: String(i * 5) }, pad(i * 5))));
+  date.value = today(); hour.value = '5'; minute.value = '0';
+  const out = h('p', { class: 'words', 'aria-live': 'polite' }), late = h('p', {}), error = h('p', { class: 'error', role: 'alert' }), how = h('div', {}); let byTime = true, places = null;
+  const at = (t) => +t.slice(0, 2) * 60 + +t.slice(3), length1 = () => (byTime ? (starts.value && ends.value ? (at(ends.value) - at(starts.value) + 1440) % 1440 : 0) : +hour.value * 60 + +minute.value);
+  const show = () => { const n = length1(); error.textContent = ''; out.textContent = n > 0 && n <= 1440 ? `${hoursInWords(n)}${byTime && ends.value < starts.value ? ', עד למחרת' : ''}` : ''; late.textContent = goodDate(date.value) && date.value < today() ? 'התאריך כבר עבר, אז המשמרת תסומן "נוספה מאוחר".' : ''; };
+  const kind = (t) => { byTime = t; how.replaceChildren(h('div', { class: 'chips kinds', role: 'group', 'aria-label': 'איך לרשום את השעות' }, h('button', { 'aria-pressed': String(t), onclick: () => kind(true) }, 'התחלה וסיום'), h('button', { 'aria-pressed': String(!t), onclick: () => kind(false) }, 'מספר שעות')),
+    t ? h('div', { class: 'pair' }, h('div', {}, h('label', { for: 'a-from' }, 'משעה'), starts), h('div', {}, h('label', { for: 'a-to' }, 'עד שעה'), ends)) : h('div', { class: 'time plain-time' }, hour, h('b', {}, ':'), minute)); show(); };
+  const store = async (e) => {
+    const b = e.currentTarget, n = length1();
+    if (!goodDate(date.value)) { error.textContent = 'צריך לבחור תאריך.'; return; }
+    if (date.value > today() || date.value < first) { error.textContent = WHY.day; return; }
+    if (!places) { error.textContent = why('net'); loadPlaces(); return; }
+    if (places.length && !place1.value) { error.textContent = 'צריך לבחור מקום.'; return; }
+    if (byTime && (!starts.value || !ends.value)) { error.textContent = 'צריך לבחור שעת התחלה ושעת סיום.'; return; }
+    if (n < 1 || n > 1440) { error.textContent = 'השעות לא נכונות.'; return; }
+    b.disabled = true; error.textContent = '';
+    const r = await call('shift_add', { p_token: teamToken(), p_id: id, p_day: date.value, p_place: place1.value || null, p_min: byTime ? null : n, p_starts: byTime ? starts.value : null, p_ends: byTime ? ends.value : null }); b.disabled = false;
+    if (r.error) { error.textContent = r.error === 'net' ? 'אין חיבור, והמשמרת עוד לא נשמרה. בדוק את האינטרנט ולחץ שוב על שמירה.' : why(r.error); return; }
+    win.close(); toast('המשמרת נשמרה. המנהל כבר רואה אותה.'); T.spanAt = 0; await loadTeam(weekOf(date.value));
+  };
+  const loadPlaces = async () => {
+    const r = await call('add_places', { p_token: teamToken() }); if (!win.el.isConnected) return;
+    if (r.error) { place1.replaceChildren(h('option', { value: '' }, 'לא הצלחתי לטעון')); error.textContent = why(r.error); return; }
+    places = r.list; place1.replaceChildren(h('option', { value: '' }, places.length ? 'בחר מקום' : 'אין מקומות ברשימה'), ...places.map((p) => h('option', { value: p.id }, p.name))); if (places.length === 1) place1.value = places[0].id;
+  };
+  const win = sheet('הוספת משמרת', h('div', {}, h('label', { for: 'a-date' }, 'תאריך'), date, late, h('label', { for: 'a-place' }, 'מקום'), place1, h('div', { class: 'label' }, 'כמה עבדת'), how, out,
+    h('p', {}, 'המשמרת נרשמת על שמך. המנהל והמתכנת רואים אותה מיד, והשכר מחושב לפי השכר האחרון שלך.'), error, h('button', { class: 'btn primary', onclick: store }, 'שמירה'), h('button', { class: 'btn plain', onclick: () => win.close() }, 'ביטול')));
+  kind(true); loadPlaces();
+}
+async function cancelAdded(x, after) {
+  if (!await ask('לבטל את המשמרת?', `${dayName(x.day)}, ${clock(x.min)} שעות${x.name && isBoss() ? `, ${x.name}` : ''}. היא תרד מהשעות ומהשכר.`, 'כן, לבטל', true)) return;
+  const r = await call('shift_cancel', { p_token: teamToken(), p_hour: x.id });
+  if (r.error) { toast(r.error === 'closed' ? 'עבר יותר מיום. רק המנהל יכול לבטל אותה.' : why(r.error)); return; }
+  toast('המשמרת בוטלה'); T.spanAt = 0; T.addWait = true; await loadTeam(); await after();
+}
+/* What the workers added comes to this phone by itself, as something that was already sent, so the days and the sums here have it too. What was
+   changed here by hand stays as it is, and what was deleted here does not come back. */
+async function takeAdded() {
+  const free = () => ready && !read(KEY_DRAFT) && !document.querySelector('dialog[open]');
+  if (DEMO || !T.addWait || T.adding || T.taking || T.syncing || !isTop(myRole()) || !free()) return;
+  T.adding = true; T.addWait = false;
+  try {
+    const token = teamToken(), r = await call('added', { p_token: token });
+    if (r.error) { if (!['old', 'trial', 'manager'].includes(r.error)) T.addWait = true; return; }
+    if (!r.rows.length) return;
+    await loadTeam(); if (T.offline || !T.data || token !== teamToken() || !free()) { T.addWait = true; return; }
+    const next = JSON.parse(JSON.stringify(state)), map = kept(KEY_SENTMAP), sent = sentNow(), link = whoIs(), changed = new Set(toSend(link).rows.map((x) => x.source)), took = new Map(), fresh1 = []; let n = 0;
+    for (const f of r.rows) {
+      const [sid, rid] = f.source.split('/'), s = next.shifts.find((x) => x.id === sid), row = s?.rows.find((x) => x.id === rid), was = sent.rows[f.source];
+      if (f.gone) {
+        if (!was || (row && changed.has(f.source))) continue;
+        if (row) { s.rows = s.rows.filter((x) => x !== row); if (!s.rows.length && !s.tip) next.shifts = next.shifts.filter((x) => x !== s); n++; }
+        delete sent.rows[f.source]; continue;
+      }
+      if (!row && (was || s)) continue;
+      if (row && (!was || changed.has(f.source))) continue;
+      let w = next.workers.find((x) => !x.gone && link[x.id] === f.person) || next.workers.find((x) => link[x.id] === f.person);
+      if (!w) { w = { id: uid(), name: f.name, rate: f.rate / 100, gone: false }; next.workers.push(w); link[w.id] = map[w.id] = f.person; }
+      let spot = f.place ? next.places.find((x) => sameName(x.name, f.place)) : null; if (f.place && !spot) { spot = { id: uid(), name: f.place, note: '', gone: false, checks: [] }; next.places.push(spot); }
+      const add = { late: f.late, min: f.min, starts: f.starts, ends: f.ends }, rate = f.rate ? f.rate / 100 : row ? row.rate : w.rate;
+      if (!row) { next.shifts.push({ id: sid, date: f.day, placeId: spot?.id || null, tip: null, checks: [], add, rows: [{ id: rid, workerId: w.id, min: f.min, rate }] }); fresh1.push(f); n++; } else {
+        if (s.date === f.day && row.min === f.min && row.workerId === w.id && row.rate === rate) continue;
+        if (s.rows.length === 1) s.date = f.day; Object.assign(row, { min: f.min, workerId: w.id, rate }); s.add = add; n++;
+      }
+      took.set(f.source, f);
+    }
+    if (n) { const old = state; state = clean(next); if (!save()) { state = old; T.addWait = true; return; } }
+    write(KEY_SENTMAP, JSON.stringify(map)); write(KEY_SENT, JSON.stringify(sent));
+    const job = toSend(); for (const x of job.rows) if (took.has(x.source) && alike(took.get(x.source), x)) job.sent.rows[x.source] = JSON.stringify(x);
+    write(KEY_SENT, JSON.stringify(job.sent));
+    if (n && !document.querySelector('dialog[open]')) { draw(true); if (fresh1.length) toast(fresh1.length === 1 ? `${fresh1[0].name}: נוספה משמרת, ${dayName(fresh1[0].day)}` : `נוספו ${fresh1.length} משמרות של עובדים`); }
+  } finally { T.adding = false; }
+}
+/* Whether one of these workers already has another shift on this date, here or on the server. Without internet only this phone is asked, and the server
+   asks again when the hours are sent. fresh: only who is new on this date in this shift. */
+async function alreadyThere(draft, old) {
+  const had = new Set((old?.rows || []).map((r) => `${old.date} ${r.workerId}`)), ids = draft.rows.map((r) => r.workerId).filter(Boolean), twice = new Set(ids.filter((id, i) => ids.indexOf(id) !== i && (old?.rows || []).filter((r) => r.workerId === id).length < 2)), fresh1 = ids.filter((id) => !had.has(`${draft.date} ${id}`));
+  for (const id of fresh1) if (state.shifts.some((s) => s.id !== draft.id && s.date === draft.date && s.rows.some((r) => r.workerId === id))) twice.add(id);
+  if (!twice.size && fresh1.length && teamToken() && isTop(myRole())) {
+    const link = whoIs(), sent = sentNow(), r = await Promise.race([call('span', { p_token: teamToken(), p_from: draft.date, p_to: draft.date }), new Promise((ok) => setTimeout(() => ok({ error: 'net' }), 3000))]);
+    for (const id of fresh1) if (link[id] && (r.rows || []).some((x) => x.person === link[id] && x.shift !== draft.id && !sent.rows[x.source] && !state.shifts.some((s) => s.id === x.shift))) twice.add(id);
+  }
+  return twice.size ? `${TWICE}: ${[...twice].map(workerName).join(', ')}.` : '';
+}
+/* The page of someone from the group, for the leader. The server sends only what the manager allowed. */
+function openMember(p, day = today()) {
+  let s = monthSpan(day.slice(0, 7)), turn = 0; const box = h('div', {}), week = T.week;
+  const load = async () => {
+    const mine = ++turn, at = s, [g, r] = await Promise.all([call('team', { p_token: teamToken(), p_week: week }), call('pay', { p_token: teamToken(), p_month: at.from })]);
+    if (mine !== turn || !win.el.isConnected) return;
+    if (g.error || r.error) { box.replaceChildren(h('p', { class: 'error' }, why(g.error || r.error)), h('button', { class: 'btn', onclick: load }, 'לנסות שוב')); return; }
+    const rows = r.rows.filter((y) => !y.mine && y.person === p.id), at1 = g.shifts.filter((x) => x.person === p.id), wages = p.wages && rows.every((y) => y.rate !== null);
+    box.replaceChildren(...[p.hours ? h('div', { class: 'month glass' }, h('button', { 'aria-label': 'החודש הקודם', onclick: () => { s = moveSpan(s, -1); load(); } }, icon('right')), h('strong', { 'aria-live': 'polite' }, at.name), h('button', { 'aria-label': 'החודש הבא', onclick: () => { s = moveSpan(s, 1); load(); } }, icon('left'))) : null,
+      ...(!p.hours ? [] : rows.length ? [wages ? hero(payTotal(rows, tipsOf(rows)), inAll(at)) : h('section', { class: 'hero glass' }, h('span', {}, `שעות ${at.in}`), h('strong', {}, clock(rows.reduce((n, y) => n + y.min, 0)))), placeLines(rows), dayLines(rows), wages ? tipLines(rows, [], at) : null] : [h('section', { class: 'empty' }, h('h2', {}, `אין שעות רשומות ${at.in}`))]),
+      p.shifts ? h('section', { class: 'card glass' }, h('h2', {}, 'בסידור, בשבוע שפתחת'), at1.length ? at1.map((x) => h('div', { class: 'shift' }, h('b', {}, dayName(x.day)), h('div', {}, `${hoursOf(x)} ${x.title}`))) : h('p', {}, 'אין משמרות בשבוע הזה.')) : null,
+      h('p', {}, `המנהל פתח לך: ${[p.shifts && 'משמרות', p.hours && 'שעות', p.wages && 'שכר'].filter(Boolean).join(', ')}.`)].filter(Boolean));
+  };
+  const win = sheet(p.name, h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  box.append(h('p', {}, 'טוען...')); load();
+}
 
 /* ---------- seeing ---------- */
 /* The time that is shown: a whole month, or a week from Sunday to Saturday. in: how it is said inside a sentence. */
@@ -22,21 +204,32 @@ async function askSpan(s) {
   return r.error === 'old' && s.kind === 'month' ? call('pay', { p_token: teamToken(), p_month: s.from }) : r;
 }
 /* who: only this worker. changed: what to draw again under this window after something was corrected here. */
-function openPay(who, span1, changed = () => {}) {
+function openPay(who, span1, changed = () => {}, local = false) {
   let s = span1 || monthSpan(today().slice(0, 7)), turn = 0, p = who;
-  const box = h('div', {}), boss = isBoss(), go1 = (to) => { s = to; load(); };
+  const hold = local || holds(), box = h('div', {}), boss = isBoss() || hold, go1 = (to) => { s = to; load(); };
   /* From a month to the week of today if it is inside, and else to its first week. From a week to the month that most of it is in. */
   const turnTo = (k) => { if (s.kind === k) return; const d = today(), here = d >= s.from && d <= s.to; go1(k === 'week' ? weekSpan(weekOf(here ? d : s.from)) : monthSpan((here ? d : addDays(s.from, 3)).slice(0, 7))); };
   const kinds = () => h('div', { class: 'chips kinds', role: 'group', 'aria-label': 'שבוע או חודש' }, h('button', { 'aria-pressed': String(s.kind === 'week'), onclick: () => turnTo('week') }, 'לפי שבוע'), h('button', { 'aria-pressed': String(s.kind === 'month'), onclick: () => turnTo('month') }, 'לפי חודש'));
   const load = async () => {
-    const mine = ++turn, at = s, r = await askSpan(at), week = at.kind === 'week';
-    if (mine !== turn || !win.el.isConnected) return;
-    box.replaceChildren(kinds(), h('div', { class: 'month glass' }, h('button', { 'aria-label': week ? 'השבוע הקודם' : 'החודש הקודם', onclick: () => go1(moveSpan(s, -1)) }, icon('right')), h('strong', { 'aria-live': 'polite' }, at.name), h('button', { 'aria-label': week ? 'השבוע הבא' : 'החודש הבא', onclick: () => go1(moveSpan(s, 1)) }, icon('left'))),
-      ...(r.error ? [h('p', { class: 'error' }, r.error === 'out' ? 'הטלפון הזה לא מחובר לסידור.' : why(r.error)), h('button', { class: 'btn', onclick: load }, 'לנסות שוב')] : p ? onePerson(r, p, at, after) : isTop(r.role) ? everyone(r, at, load) : myself({ ...r, rows: r.rows.filter((x) => x.mine) }, at)).filter(Boolean));
+    const mine = ++turn, at = s, none = { ok: true, role: 'manager', rows: [], tips: [], viewers: [] }; let top = !!teamToken() && (isBoss() || (hold && !T.data));
+    /* What is on this phone is shown at once, and what the server says comes a moment later. */
+    if (hold) fill({ ...none, state: top ? 'ask' : 'none' }, at);
+    if (top && !T.data) { await loadTeam(); if (mine !== turn || !win.el.isConnected) return; top = isBoss(); if (!top) fill({ ...none, state: T.data ? 'none' : 'off' }, at); }
+    if (!top && hold) return;
+    if (p?.only?.startsWith?.('phone ')) p = onServer(p.only.slice(6)) || p;
+    const r = await askSpan(at); if (mine !== turn || !win.el.isConnected) return;
+    fill(hold && r.error === 'net' ? { ...none, state: 'off' } : r, at);
   };
+  const fill = (from, at) => {
+    const week = at.kind === 'week', r = from.error ? from : isTop(from.role) ? withPhone(from, at, hold) : from;
+    box.replaceChildren(kinds(), h('div', { class: 'month glass' }, h('button', { 'aria-label': week ? 'השבוע הקודם' : 'החודש הקודם', onclick: () => go1(moveSpan(s, -1)) }, icon('right')), h('strong', { 'aria-live': 'polite' }, at.name), h('button', { 'aria-label': week ? 'השבוע הבא' : 'החודש הבא', onclick: () => go1(moveSpan(s, 1)) }, icon('left'))),
+      ...(r.error ? [h('p', { class: 'error' }, r.error === 'out' ? 'הטלפון הזה לא מחובר לסידור.' : why(r.error)), h('button', { class: 'btn', onclick: load }, 'לנסות שוב')] : p ? [waitNote(r.rows.filter((x) => rowKey(x) === (p.only || p.id)), send), ...onePerson(r, p, at, after)] : isTop(r.role) ? [waitNote(r.rows, send), ...everyone(r, at, load)] : myself({ ...r, rows: r.rows.filter((x) => x.mine) }, at, load)).filter(Boolean));
+  };
+  const send = () => openSend();
   /* now: the worker as it is after the change, when the name changed or two became one. */
   const after = async (now) => { if (now) { p = now; win.el.querySelector('h1').textContent = nameTag(p); } changed(); if (p?.only) win.close(); else await load(); };
   const win = sheet(who ? nameTag(who) : boss ? 'סיכום עובדים' : 'השעות והשכר שלי', h('div', {}, box, h('button', { class: 'btn plain', onclick: () => win.close() }, 'סגירה')));
+  win.layer.shown = load; if (boss) T.pays.add({ win, load }); /* something was changed in the window above it */
   box.append(h('p', {}, 'טוען...')); load();
 }
 /* ---------- the money inside each day of the schedule ---------- */
@@ -44,19 +237,19 @@ function openPay(who, span1, changed = () => {}) {
 const sumText = (n) => `\u2066${(n / 100).toLocaleString('en-US', { minimumFractionDigits: n % 100 ? 2 : 0, maximumFractionDigits: 2 })}\u2069\u00A0₪`;
 const hoursText = (min) => (min === 60 ? 'שעה אחת' : `${min % 60 ? clock(min) : min / 60} שעות`);
 function dayMoney(day, shifts, d) {
-  const r = weekPay(d); if (!r) return null;
-  const boss = isTop(d.me.role), rows = r.rows.filter((x) => x.day === day && (boss || x.mine)), pool = r.tips.filter((t) => t.day === day).reduce((n, t) => n + t.amount, 0);
+  const r0 = weekPay(d), boss = isTop(d.me.role), r = r0 && boss ? withPhone(r0, { from: day, to: day }) : r0; if (!r) return null;
+  const rows = r.rows.filter((x) => x.day === day && (boss || x.mine)), pool = r.tips.filter((t) => t.day === day).reduce((n, t) => n + t.amount, 0);
   /* One line for each worker and each rate, also when someone worked twice that day. */
   const lines = new Map();
   for (const x of rows) {
     const id = rowKey(x), k = `${boss ? id : 'me'} ${x.rate}`, l = lines.get(k);
-    if (l) { l.min += x.min; l.sum += wageOf(x); } else lines.set(k, { who: boss ? d.people.find((p) => p.id === id) || { name: x.name || 'בלי שם' } : d.me, min: x.min, rate: x.rate || 0, sum: wageOf(x) });
+    if (l) { l.min += x.min; l.sum += wageOf(x); l.late ||= x.late; } else lines.set(k, { late: x.late, when: x.starts ? hoursOf(x) : '', who: boss ? d.people.find((p) => p.id === id) || { name: x.name || 'בלי שם' } : d.me, min: x.min, rate: x.rate || 0, sum: wageOf(x) });
   }
   const there = new Set(rows.map(rowKey)), waits = new Map(shifts.flatMap((s) => s.who).filter((w) => (boss ? !there.has(w.id) : w.mine && !rows.length)).map((w) => [w.id || 'me', w]));
   if (!lines.size && !waits.size && !pool) return null;
   const wages = rows.reduce((n, x) => n + wageOf(x), 0), given = tipsOf(rows), known = rows.some((x) => x.tip !== null), tip = boss ? pool : given;
-  return h('div', { class: 'day-money' }, [...lines.values()].map((l) => h('p', {}, h('b', {}, `${nameTag(l.who)}: `), `${hoursText(l.min)} × ${sumText(l.rate)} = ${sumText(l.sum)}`)),
-    [...waits.values()].map((w) => h('p', { class: 'wait' }, h('b', {}, `${nameTag(w)}: `), 'עוד לא נרשמו שעות')),
+  return h('div', { class: 'day-money' }, [...lines.values()].map((l) => h('p', {}, nameLink(nameTag(l.who), pageOf(boss ? l.who : { mine: true }, day), 'strong-name'), ': ', `${hoursText(l.min)}${l.when ? ` (${l.when})` : ''}${l.rate ? ` × ${sumText(l.rate)} = ${sumText(l.sum)}` : ', עוד אין שכר'}`, l.late ? h('span', { class: 'tag late' }, LATE) : null)),
+    [...waits.values()].map((w) => h('p', { class: 'wait' }, nameLink(nameTag(w), pageOf(w, day), 'strong-name'), ': ', 'עוד לא נרשמו שעות')),
     lines.size || pool ? [h('p', { class: 'ends' }, h('span', {}, boss ? 'הטיפ של היום' : 'הטיפ שלך'), h('span', {}, boss ? (pool ? sumText(pool) : 'לא נרשם') : known ? sumText(tip) : 'עוד לא נרשם לך')),
       boss && pool > given ? h('p', { class: 'wait' }, given ? `עוד לא חולקו ממנו ${sumText(pool - given)}` : 'הטיפ עוד לא חולק בין העובדים') : null,
       h('p', { class: 'ends all' }, h('b', {}, 'סך הכול ליום'), h('b', {}, sumText(wages + tip)))] : null);
@@ -64,12 +257,17 @@ function dayMoney(day, shifts, d) {
 /* Whose row it is. Hours that nobody connected belong to the one worker who has exactly that name, so one person is never two lines. */
 function rowKey(x) {
   if (x.person) return x.person;
+  if (x.key) return x.key; /* a worker of this phone who is not connected to anybody on the server */
   const l = x.name ? (T.data?.people || []).filter((p) => sameName(p.name, x.name)) : [];
   return l.length === 1 ? l[0].id : `name ${x.name}`;
 }
-/* All the days of one worker, and then all the tips. fix: the button that corrects, only for the manager and the dev. */
-const dayLines = (rows, fix) => h('section', { class: 'card glass' }, h('h2', {}, 'ימי העבודה'), rows.map((x) => h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, dayName(x.day)), x.rate === null ? null : h('strong', {}, money(wageOf(x)))),
-  h('div', {}, [x.place, `${clock(x.min)} שעות`, x.rate === null ? '' : `${money(x.rate)} לשעה`].filter(Boolean).join(', ')), fix ? h('button', { class: 'btn', onclick: () => fix(x) }, 'תיקון המשמרת') : null)));
+const LATE = 'נוספה מאוחר';
+/* All the days of one worker: the date, the place, the hours, the wage and the tip. fix: the button that corrects, only for the manager and the dev.
+   undo: taking back a shift that the worker added, in the first day. */
+const dayLines = (rows, fix, undo) => h('section', { class: 'card glass' }, h('h2', {}, 'ימי העבודה'), rows.map((x) => h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, dayName(x.day)), x.rate === null ? null : h('strong', {}, x.rate ? money(wageOf(x)) : 'עוד אין שכר')),
+  h('div', {}, [x.place || 'בלי מקום', `${clock(x.min)} שעות${x.starts ? ` (${hoursOf(x)})` : ''}`, x.rate ? `${money(x.rate)} לשעה` : ''].filter(Boolean).join(', ')), x.tip > 0 ? h('div', {}, `טיפ ${money(x.tip)}`) : null,
+  x.late || x.wait ? h('div', { class: 'tags' }, x.late ? h('span', { class: 'tag late' }, LATE) : null, x.wait ? h('span', { class: 'tag free' }, 'עוד לא בשרת') : null) : null,
+  fix ? h('button', { class: 'btn', onclick: () => fix(x) }, 'תיקון המשמרת') : undo && x.undo ? h('button', { class: 'btn', onclick: () => undo(x) }, 'ביטול המשמרת שהוספתי', why1('אפשר ביום הראשון. אחר כך רק המנהל')) : null)));
 function tipLines(rows, tips, s, split) {
   const got = rows.filter((x) => x.tip > 0), wait = tips.filter((t) => rows.some((x) => x.shift === t.shift && x.tip === null)), of = (x) => tips.find((t) => t.shift === x.shift);
   const one = (day, place, text, t) => h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, dayName(day)), h('strong', {}, text)), h('div', {}, place), t && split ? h('button', { class: 'btn', onclick: () => split(t) }, 'חלוקת הטיפ') : null);
@@ -77,17 +275,28 @@ function tipLines(rows, tips, s, split) {
     ...(wait.length ? [h('p', {}, 'ימים שבהם היה טיפ לכולם ועוד לא חולק. הם לא נספרו למעלה:'), ...wait.map((t) => one(t.day, t.place, money(t.amount), t))] : []), got.length || wait.length ? null : h('p', {}, `אין טיפים ${s.in}.`));
 }
 function onePerson(r, who, s, after) {
-  const rows = r.rows.filter((x) => rowKey(x) === (who.only || who.id)), all = T.data?.people || [], me = all.find((p) => p.id === who.id), boss = isBoss();
-  const may = boss && who.id && (me?.role !== 'dev' || T.data.me.role === 'dev');
-  const split = (t) => splitTip(t, r.rows.filter((x) => x.shift === t.shift), after);
+  const rows = r.rows.filter((x) => rowKey(x) === (who.only || who.id)), all = T.data?.people || [], me = all.find((p) => p.id === who.id), boss = isBoss() || !!r.hold;
+  const may = isBoss() && who.id && (me?.role !== 'dev' || T.data.me.role === 'dev');
+  const split = (t) => shareTip(t, r, after), only = r.hold ? shiftsIn(rows.filter((x) => !x.phone)) : 0;
+  const tipBox = !r.state ? tipLines(rows, r.tips, s, boss ? split : null) : h('section', { class: 'card glass' }, h('h2', {}, 'טיפים'), h('p', {}, r.state === 'ask' ? 'בודק בשרת איך הטיפים חולקו...' : r.state === 'off' ? 'אין עכשיו חיבור לשרת, ורק שם רשום כמה טיפ כל עובד קיבל. לכן הטיפים לא נספרו כאן.' : 'הטיפים נרשמים לכל היום ביחד. כמה כל עובד קיבל רואים רק אחרי שהשעות עוברות לשרת.'));
   return [rows.length ? hero(payTotal(rows, tipsOf(rows)), inAll(s)) : null,
     may ? h('div', { class: 'pair' }, h('button', { class: 'btn', onclick: () => renamePerson(who, after) }, 'שנה שם', why1('בכל המשמרות שלו')), h('button', { class: 'btn', onclick: () => openJoin(who, after) }, 'אחד עם עובד אחר', why1('אם נרשם פעמיים'))) : null,
-    who.only ? h('p', {}, 'המשמרות האלה לא מחוברות לעובד. לחץ "תיקון המשמרת" ובחר מי עבד.') : null,
-    ...(rows.length ? [h('p', {}, `${nShifts(new Set(rows.map((x) => x.shift)).size)}.`), dayLines(rows, boss ? (x) => openFix(x, r, after) : null), tipLines(rows, r.tips, s, boss ? split : null)] : [h('section', { class: 'empty' }, h('h2', {}, `אין משמרות ${s.in}`), h('p', {}, 'כאן מופיע מה שכבר בשרת.'))])];
+    only ? h('p', {}, `${only === 1 ? 'משמרת אחת כאן נרשמה' : `${only} משמרות כאן נרשמו`} בטלפון אחר, ולא מופיעות ברשימה של הטלפון הזה.`) : null,
+    who.only && isBoss() && !String(who.only).startsWith('phone ') ? h('p', {}, 'המשמרות האלה לא מחוברות לעובד. לחץ "תיקון המשמרת" ובחר מי עבד.') : null,
+    ...(rows.length ? [placeLines(rows), dayLines(rows, boss ? (x) => fixRow(x, r, after) : null), tipBox] : [h('section', { class: 'empty' }, h('h2', {}, `אין משמרות ${s.in}`), r.state === 'ask' ? h('p', {}, 'בודק בשרת...') : null)])];
 }
-function myself(r, s) {
-  if (!r.rows.length) return [h('section', { class: 'empty' }, h('h2', {}, `אין שעות רשומות ${s.in}`), h('p', {}, 'השעות מופיעות כאן אחרי שהמנהל מעביר אותן.'))];
-  return [hero(payTotal(r.rows, tipsOf(r.rows)), inAll(s)), h('p', {}, `${nShifts(new Set(r.rows.map((x) => x.shift)).size)}.`), h('p', {}, `רואים את זה: אתה, המנהל והמתכנת.${r.viewers.map((v) => ` ראש הצוות ${v.name} רואה את השעות${v.wages ? ' והשכר' : ', בלי השכר'}.`).join('')}`), dayLines(r.rows), tipLines(r.rows, [], s)];
+/* What the server already has is corrected there, and the phone hears of it. What is only on this phone is corrected here. */
+function fixRow(x, r, after) {
+  const s = x.phone && state.shifts.find((y) => y.id === x.phone);
+  if (s && (!x.far || x.wait || r.state)) openShift(s); else openFix(x, r, after);
+}
+function shareTip(t, r, again) {
+  if (!t.far) { toast('קודם מעבירים את המשמרת לשרת, ואז מחלקים את הטיפ.'); return; }
+  splitTip(t, r.rows.filter((x) => x.shift === t.shift && x.far), again);
+}
+function myself(r, s, again) {
+  if (!r.rows.length) return [h('section', { class: 'empty' }, h('h2', {}, `אין שעות רשומות ${s.in}`), h('p', {}, 'כאן מופיע מה שהמנהל העביר, ומשמרות שהוספת לבד.'))];
+  return [hero(payTotal(r.rows, tipsOf(r.rows)), inAll(s)), placeLines(r.rows), h('p', {}, `רואים את זה: אתה, המנהל והמתכנת.${r.viewers.map((v) => ` ראש הצוות ${v.name} רואה את השעות${v.wages ? ' והשכר' : ', בלי השכר'}.`).join('')}`), dayLines(r.rows, null, (x) => cancelAdded(x, again)), tipLines(r.rows, [], s)];
 }
 /* The table of all the workers, for the manager and the dev: one line for each, also for whoever did not work this month. Every column adds up
    to the last line, so tips that nobody has divided yet have a line of their own. */
@@ -96,18 +305,23 @@ function everyone(r, s, again) {
   for (const x of r.rows) { const k = rowKey(x); by.set(k, [...(by.get(k) || []), x]); }
   const personOf1 = (k) => T.data?.people?.find((x) => x.id === k), nameOf = (k, rows) => { const p = personOf1(k); return p ? nameTag(p) : rows.at(-1).name || 'בלי שם'; };
   const pool = r.tips.reduce((n, t) => n + t.amount, 0), given = tipsOf(r.rows), all = payTotal(r.rows, pool);
-  const open = r.tips.filter((t) => r.rows.some((x) => x.shift === t.shift && x.tip === null));
+  const open = r.state ? [] : r.tips.filter((t) => r.rows.some((x) => x.shift === t.shift && x.tip === null));
+  /* One worker, one date, two shifts: from before the server stopped it. Nothing is changed here, only shown to the dev. */
+  const days = new Map(); if (T.data?.me?.role === 'dev') for (const x of r.rows) { const k = `${rowKey(x)} ${x.day}`; days.set(k, [...(days.get(k) || []), x]); }
+  const two = [...days.values()].filter((l) => l.length > 1);
   if (!by.size && !r.tips.length) return [h('section', { class: 'empty' }, h('h2', {}, 'עוד אין עובדים'), h('p', {}, 'מוסיפים עובד ב"עובדים", עם "הוסף עובד".'))];
   const list = [...by].map(([k, rows]) => [k, rows, payTotal(rows, tipsOf(rows))]).sort((a, b) => b[2].min - a[2].min || nameOf(a[0], a[1]).localeCompare(nameOf(b[0], b[1]), 'he'));
   const see = (k, rows) => openPay(personOf1(k) || { id: null, name: nameOf(k, rows), only: k }, s, again), count = (rows) => new Set(rows.map((x) => x.shift)).size;
   const cells = (t) => [h('td', {}, clock(t.min)), h('td', {}, money(t.wages)), h('td', {}, money(t.tips))];
   return [hero(all, inAll(s)),
+    r.state ? h('p', {}, r.state === 'ask' ? 'בודק בשרת איך הטיפים חולקו...' : 'אין עכשיו חיבור לשרת. כאן רק מה שרשום בטלפון הזה, ובלי חלוקת הטיפים.') : null,
     h('section', { class: 'card glass' }, h('p', {}, 'לחץ על עובד כדי לראות את הדף שלו, ולתקן שם או משמרת.'), h('table', { class: 'sums' },
       h('thead', {}, h('tr', {}, ['עובד', 'שעות', 'שכר', 'טיפים'].map((x) => h('th', { scope: 'col' }, x)))),
-      h('tbody', {}, list.map(([k, rows, t]) => h('tr', { class: 'go', onclick: () => see(k, rows) }, h('th', { scope: 'row' }, h('button', {}, nameOf(k, rows)), h('small', {}, rows.length ? nShifts(count(rows)) : 'בלי משמרות'), personOf1(k) || !String(k).startsWith('name ') ? null : h('small', {}, 'לא מחובר לעובד')), cells(t))),
+      h('tbody', {}, list.map(([k, rows, t]) => h('tr', { class: 'go', onclick: () => see(k, rows) }, h('th', { scope: 'row' }, h('button', {}, nameOf(k, rows)), h('small', {}, rows.length ? nShifts(count(rows)) : 'בלי משמרות'), personOf1(k) || !/^(name|phone) /.test(k) ? null : h('small', {}, 'לא מחובר לעובד')), cells(t))),
         pool > given ? h('tr', { class: 'rest' }, h('th', { scope: 'row' }, 'טיפים שעוד לא חולקו'), h('td', {}), h('td', {}), h('td', {}, money(pool - given))) : null),
       h('tfoot', {}, h('tr', {}, h('th', { scope: 'row' }, 'סך הכול', h('small', {}, nShifts(list.reduce((n, x) => n + count(x[1]), 0)))), cells(all))))),
-    open.length ? h('section', { class: 'card glass alert-box' }, h('h2', {}, 'טיפים שעוד לא חולקו'), h('p', {}, 'הטיפ נכנס לשורה של העובד רק אחרי שמחלקים אותו.'), open.map((t) => h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, dayName(t.day)), h('strong', {}, money(t.amount))), t.place ? h('div', {}, t.place) : null, h('button', { class: 'btn', onclick: () => splitTip(t, r.rows.filter((x) => x.shift === t.shift), again) }, 'לחלק את הטיפ', why1('כמה כל עובד מקבל'))))) : null];
+    open.length ? h('section', { class: 'card glass alert-box' }, h('h2', {}, 'טיפים שעוד לא חולקו'), h('p', {}, 'הטיפ נכנס לשורה של העובד רק אחרי שמחלקים אותו.'), open.map((t) => h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, dayName(t.day)), h('strong', {}, money(t.amount))), t.place ? h('div', {}, t.place) : null, h('button', { class: 'btn', onclick: () => shareTip(t, r, again) }, 'לחלק את הטיפ', why1('כמה כל עובד מקבל'))))) : null,
+    two.length ? h('section', { class: 'card glass alert-box' }, h('h2', {}, 'אותו עובד פעמיים באותו תאריך'), h('p', {}, 'נרשם לפני שהמערכת התחילה לעצור כפילויות. שום דבר לא נמחק. אם זו טעות, אפשר לתקן בדף של העובד.'), two.map((l) => h('div', { class: 'shift' }, h('b', {}, `${l[0].name || 'בלי שם'}, ${dayName(l[0].day)}`), h('div', {}, l.map((x) => `${clock(x.min)} שעות`).join(' + '))))) : null];
 }
 
 /* ---------- correcting, only for the manager and the dev ---------- */
@@ -164,20 +378,23 @@ function openFix(x, r, after) {
   const date = h('input', { type: 'date', id: 'x-date', min: '2020-01-01', max: '2099-12-31' }); date.value = x.day;
   const owner = rowKey(x), people = serverPeople().filter((p) => p.role !== 'dev' || p.id === owner), known2 = people.some((p) => p.id === owner);
   const who = h('select', { id: 'x-who' }, known2 ? null : h('option', { value: '' }, x.name || 'בלי שם'), people.map((p) => h('option', { value: p.id }, nameTag(p)))); who.value = known2 ? owner : '';
+  const rate = !x.rate ? h('input', { type: 'text', inputmode: 'decimal', id: 'x-rate', autocomplete: 'off' }) : null, there = x.phone && state.shifts.find((y) => y.id === x.phone);
   const store = async (e) => {
     const b = e.currentTarget; if (!goodDate(date.value)) { error.textContent = 'צריך לבחור תאריך.'; return; }
     if (min < 1 || min > 1440) { error.textContent = 'השעות לא נכונות.'; return; }
-    const args = { p_hour: x.id, p_min: min === x.min ? null : min, p_day: date.value === x.day ? null : date.value, p_person: who.value && who.value !== x.person ? who.value : null };
-    if (args.p_min === null && args.p_day === null && args.p_person === null) { win.close(); return; }
+    const args = { p_hour: x.id, p_min: min === x.min ? null : min, p_day: date.value === x.day ? null : date.value, p_person: who.value && who.value !== x.person ? who.value : null }, wage = rate ? agorot(rate.value) : 0;
+    if (!(wage >= 0 && wage <= 999900)) { error.textContent = WAGE_BAD; return; } if (wage) args.p_rate = wage;
+    if (args.p_min === null && args.p_day === null && args.p_person === null && !wage) { win.close(); return; }
     if (args.p_day && dateOf(args.p_day) - new Date() > 31 * 864e5 && !await ask('התאריך רחוק', `בחרת ${dayName(args.p_day)} ${args.p_day.slice(0, 4)}. זה נכון?`, 'כן, זה נכון')) return;
     b.disabled = true; const a = await call('hour_fix', { p_token: teamToken(), ...args }); b.disabled = false;
     if (a.error) { error.textContent = why(a.error); return; }
-    await settle(); win.close(); toast(args.p_person ? `תוקן. המשמרת אצל ${people.find((p) => p.id === args.p_person).name}` : 'המשמרת תוקנה'); await after();
+    T.addWait = true; await settle(); win.close(); toast(args.p_person ? `תוקן. המשמרת אצל ${people.find((p) => p.id === args.p_person).name}` : 'המשמרת תוקנה'); await after();
   };
   const win = sheet('תיקון משמרת', h('div', {}, h('p', {}, [x.name || 'בלי שם', dayName(x.day), x.place].filter(Boolean).join(', ')), h('label', {}, 'שעות'), h('div', { class: 'time plain-time' }, hour, h('b', {}, ':'), minute), out,
     h('label', { for: 'x-date' }, 'תאריך'), date, others.length || r.tips.some((t) => t.shift === x.shift) ? h('p', {}, `התאריך הוא של המשמרת כולה, אז הוא ישתנה גם ${[...others.map((y) => `ל${y.name || 'עובד בלי שם'}`), r.tips.some((t) => t.shift === x.shift) ? 'לטיפ של היום הזה' : ''].filter(Boolean).join(' ו')}.`) : null,
-    h('label', { for: 'x-who' }, 'של מי המשמרת'), who, x.tip ? h('p', {}, `חלק הטיפ (${money(x.tip)}) נשאר כמו שחולק. אפשר לשנות ב"חלוקת הטיפ".`) : null, error,
-    h('button', { class: 'btn primary', onclick: store }, 'שמירה'), h('button', { class: 'btn plain', onclick: () => win.close() }, 'ביטול')));
+    rate ? [h('label', { for: 'x-rate' }, 'שכר לשעה (₪), עוד לא נרשם'), rate] : null, h('label', { for: 'x-who' }, 'של מי המשמרת'), who, x.tip ? h('p', {}, `חלק הטיפ (${money(x.tip)}) נשאר כמו שחולק. אפשר לשנות ב"חלוקת הטיפ".`) : null, error,
+    h('button', { class: 'btn primary', onclick: store }, 'שמירה'), there ? h('button', { class: 'btn', onclick: () => { win.close(); openShift(state.shifts.find((y) => y.id === x.phone)); } }, 'שכר, טיפ ומקום', why1('פותח את כל המשמרת')) : null,
+    x.added && !others.length ? h('button', { class: 'btn danger', onclick: () => cancelAdded(x, async () => { win.close(); await after(); }) }, 'ביטול המשמרת', why1('העובד הוסיף אותה')) : null, h('button', { class: 'btn plain', onclick: () => win.close() }, 'ביטול')));
   show();
 }
 /* The same on the phone where the hours are written. Workers who are one person become one, shifts that were corrected on the server are
@@ -232,7 +449,8 @@ async function takeFixes() {
   return true;
 }
 /* Whether the server already has this row. The name is not asked, because it goes with the person. */
-const alike = (x, y) => Object.keys(y).every((k) => x[k] === y[k] || (k === 'name' && !!y.person));/* What a leader sees about the group. The server sends only what the manager allowed, so what is missing here is not on this phone at all. */
+const alike = (x, y) => Object.keys(y).every((k) => x[k] === y[k] || (k === 'name' && !!y.person));
+/* What a leader sees about the group. The server sends only what the manager allowed, so what is missing here is not on this phone at all. */
 function openGroup() {
   let m = today().slice(0, 7), turn = 0; const box = h('div', {}), week = T.week;
   const load = async () => {
@@ -241,10 +459,11 @@ function openGroup() {
     if (g.error || r.error) { box.replaceChildren(h('p', { class: 'error' }, why(g.error || r.error)), h('button', { class: 'btn', onclick: load }, 'לנסות שוב')); return; }
     const member = (x, p) => {
       const rows = r.rows.filter((y) => !y.mine && y.person === p.id), t = payTotal(rows, tipsOf(rows)), at = g.shifts.filter((s) => s.person === p.id);
-      return h('div', { class: 'shift' }, h('div', { class: 'top' }, h('b', {}, p.name), x.wages ? h('strong', {}, money(t.all)) : null),
+      const full = x.shifts || x.hours || x.wages ? () => openMember({ ...p, shifts: x.shifts, hours: x.hours, wages: x.wages }, `${m}-01`) : null;
+      return h('div', { class: 'shift' }, h('div', { class: 'top' }, nameLink(p.name, full, 'strong-name'), x.wages ? h('strong', {}, money(t.all)) : null),
         x.hours ? h('div', {}, `בחודש הזה: ${clock(t.min)} שעות${x.wages ? `, עבודה ${money(t.wages)}, טיפים ${money(t.tips)}` : ''}`) : null,
         x.shifts ? h('div', {}, at.length ? at.map((s) => h('small', { class: 'when' }, `${dayName(s.day)}, ${hoursOf(s)} ${s.title}`)) : h('small', {}, 'אין משמרות בשבוע שמוצג בסידור')) : null,
-        x.hours && rows.length ? h('button', { class: 'btn', onclick: () => { const one = sheet(p.name, h('div', {}, h('p', {}, monthName(m)), rows.map((y) => (y.rate === null ? h('div', { class: 'shift' }, h('b', {}, dayName(y.day)), h('div', {}, [y.place, `${clock(y.min)} שעות`].filter(Boolean).join(', '))) : payLine(y))), h('button', { class: 'btn plain', onclick: () => one.close() }, 'סגירה'))); } }, 'לראות כל יום') : null);
+        x.hours && rows.length ? h('button', { class: 'btn', onclick: full }, 'לראות כל יום') : null);
     };
     box.replaceChildren(h('div', { class: 'month glass' }, h('button', { 'aria-label': 'החודש הקודם', onclick: () => { m = moveMonth(m, -1); load(); } }, icon('right')), h('strong', { 'aria-live': 'polite' }, monthName(m)), h('button', { 'aria-label': 'החודש הבא', onclick: () => { m = moveMonth(m, 1); load(); } }, icon('left'))),
       ...(g.groups.length ? g.groups.map((x) => h('section', { class: 'card glass' }, h('h2', {}, x.name), h('p', {}, `המנהל פתח לך: ${[x.shifts && 'משמרות', x.hours && 'שעות', x.wages && 'שכר'].filter(Boolean).join(', ') || 'שמות בלבד'}.`), x.members.length ? x.members.map((p) => member(x, p)) : h('p', {}, 'עוד אין עובדים בקבוצה.'))) : [h('p', {}, 'אין לך עכשיו קבוצה.')]));
@@ -303,12 +522,13 @@ function toSend(map = whoIs()) {
 }
 async function sendAll(job) {
   const { sent } = job, sure = (l) => (job.sure ? l.map((x) => ({ ...x, new: 1 })) : l), steps = [], cut = (list) => Array.from({ length: Math.ceil(list.length / 300) }, (_, i) => list.slice(i * 300, i * 300 + 300));
+  /* What was deleted goes first, so a shift that was written again on the same date is not taken for a second one. */
+  for (const x of cut(job.remove)) steps.push([[], [], x]);
   for (const x of cut(job.rows)) steps.push([x, [], []]);
   for (const x of cut([...job.tips, ...job.goneTips])) steps.push([[], x, []]);
-  for (const x of cut(job.remove)) steps.push([[], [], x]);
   for (const [rows, tips, remove] of steps) {
     const r = await call('hours_save', { p_token: teamToken(), p_rows: sure(rows), p_tips: sure(tips), p_remove: remove });
-    if (r.error) return r.error;
+    if (r.error) { job.list = r.list; return r.error; }
     for (const x of rows) sent.rows[x.source] = JSON.stringify(x);
     for (const x of tips) if (x.amount) sent.tips[x.shift] = JSON.stringify(x); else delete sent.tips[x.shift];
     for (const k of remove) delete sent.rows[k];
@@ -334,8 +554,8 @@ async function openSend() {
       checks ? h('div', { class: 'check' }, h('span', { class: 'tag' }, 'לבדוק'), h('p', {}, `יש ${checks} דברים שעוד מסומנים "לבדוק". אפשר להעביר ולתקן אחר כך: תיקון בטלפון יחכה כאן לאישור.`)) : null,
       error, h('button', { class: 'btn primary big', onclick: async (e) => {
         const b = e.currentTarget; b.disabled = true; error.textContent = ''; write(KEY_SENTMAP, JSON.stringify(map));
-        const bad = await sendAll({ ...toSend(map), sure }); b.disabled = false;
-        if (bad) { error.textContent = `${why(bad)} מה שבטלפון לא השתנה, ואפשר לנסות שוב.`; return; }
+        const job1 = { ...toSend(map), sure }, bad = await sendAll(job1); b.disabled = false;
+        if (bad) { error.textContent = `${bad === 'twice' ? twiceText(job1.list) : why(bad)} מה שבטלפון לא השתנה, ואפשר לנסות שוב.`; return; }
         win.close(); toast('עבר לשרת. בטלפון הכול נשאר.'); redrawTeam();
       } }, 'אני מאשר, להעביר לשרת', why1('בטלפון הכול נשאר'))].filter(Boolean));
   };

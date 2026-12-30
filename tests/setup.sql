@@ -240,6 +240,13 @@ create table if not exists yomit.hours (
 );
 -- "was": what a corrected shift said before, every time (day, minutes, person). A phone that still remembers the mistake can't bring it back.
 alter table yomit.hours add column if not exists was jsonb;
+-- When the worker added it, for a shift that the manager did not write. "late": the date had already passed. The hours from and to are known only if they were written.
+alter table yomit.hours add column if not exists added_at timestamptz;
+alter table yomit.hours add column if not exists late boolean not null default false;
+alter table yomit.hours add column if not exists starts time;
+alter table yomit.hours add column if not exists ends time;
+create index if not exists hours_person on yomit.hours (person_id, day) where gone_at is null;
+create index if not exists hours_added on yomit.hours (added_at) where added_at is not null;
 create index if not exists hours_day on yomit.hours (day);
 -- Who a person really is, after two were joined.
 create or replace function yomit.really(p_id uuid) returns uuid language sql stable security definer set search_path = '' as
@@ -431,6 +438,9 @@ $$ select t.* from yomit.trial t where t.token_hash = yomit.mark(p_token) and t.
 drop function if exists yomit.no(text); -- the one from before version 17
 create or replace function yomit.no(t text, p_token text default null) returns jsonb language sql stable security definer set search_path = '' as
 $$ select yomit.err(case when yomit.stopped() then 'stopped' when (yomit.trial_of(p_token)).id is not null then 'trial' when yomit.early(p_token) then 'early' else t end) $$;
+-- One person, one shift on a date. An app from before version 26 does not know this word, so it is told the nearest one that it knows.
+create or replace function yomit.twice(p_token text) returns jsonb language sql stable security definer set search_path = '' as
+$$ select yomit.err(case when exists (select from yomit.devices where token_hash = yomit.mark(p_token) and status = 'ok' and app < 26) then 'overlap' else 'twice' end) $$;
 create or replace function yomit.note(p uuid, a text, d jsonb) returns void language sql volatile set search_path = '' as $$ insert into yomit.log (person_id, action, detail) values (p, a, d) $$;
 
 create or replace function yomit.ip() returns text language plpgsql stable set search_path = '' as $$
@@ -508,7 +518,7 @@ end $$;
 -- The number of a person, only if someone else has the same name now.
 create or replace function yomit.twin(p_id uuid) returns int language sql stable security definer set search_path = '' as
 $$ select p.num from yomit.people p where p.id = p_id and p.active and exists (select from yomit.people o where o.active and o.id <> p.id and yomit.plain(o.name) = yomit.plain(p.name)) $$;
-create or replace function yomit.version() returns int language sql immutable set search_path = '' as $$ select 22 $$;
+create or replace function yomit.version() returns int language sql immutable set search_path = '' as $$ select 23 $$;
 drop function if exists public.yomit_state(text, date); -- the one from before version 8
 create or replace function public.yomit_state(p_token text, p_week date default null, p_app int default null) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
@@ -578,6 +588,7 @@ begin
   if v.role = 'dev' then v_out := v_out || jsonb_build_object('news', (select count(*) from yomit.reports where not seen_dev and state <> 'done') + (select count(*) from yomit.trial_reports where not seen_dev and state <> 'done'),
     'knocks', (select count(distinct k.person_id) from yomit.knocks k join yomit.people p on p.id = k.person_id where p.active and k.seen_dev is null));
   elsif v.role = 'manager' or tr.role = 'manager' then v_out := v_out || jsonb_build_object('news', (select count(*) from yomit.reports where not seen_manager and state <> 'done')); end if;
+  if v.role in ('dev', 'manager') then v_out := v_out || jsonb_build_object('mark', (select greatest((select max(h.at) from yomit.hours h where h.added_at is not null), (select max(greatest(k.at, k.gone_at)) from yomit.picks k)))::text); end if;
   if yomit.chats_wait(p_token) > 0 then v_out := v_out || jsonb_build_object('chats', yomit.chats_wait(p_token)); end if;
   return v_out;
 end $$;
@@ -773,7 +784,7 @@ begin
     || case when v_code is null then '{}'::jsonb else jsonb_build_object('code', v_code) end;
 end $$;
 -- ---------- choosing shifts ----------
--- One place for the rules: first come first served, never more people than needed, no two shifts at the same time.
+-- One place for the rules: first come first served, never more people than needed, one shift on a date, and no two shifts at the same time.
 create or replace function yomit.take(p_shift uuid, p_person uuid, p_by uuid, p_boss boolean) returns jsonb language plpgsql volatile set search_path = '' as $$
 declare s yomit.shifts; v_state text;
 begin
@@ -788,6 +799,10 @@ begin
   if not p_boss and s.day + s.starts <= yomit.now_here() then return yomit.err('past'); end if;
   if exists (select from yomit.picks where shift_id = s.id and person_id = p_person and gone_at is null) then return jsonb_build_object('ok', true); end if;
   if (select count(*) from yomit.picks where shift_id = s.id and gone_at is null) >= s.need then return yomit.err('full'); end if;
+  -- Hours that are already written on that date are a shift too. Someone who is being moved inside the same date is still in the same shift.
+  if exists (select from yomit.picks k join yomit.shifts o on o.id = k.shift_id where k.person_id = p_person and k.gone_at is null and not o.gone and o.day = s.day)
+    or (exists (select from yomit.hours h where h.person_id = p_person and h.day = s.day and h.gone_at is null)
+      and not exists (select from yomit.picks k join yomit.shifts o on o.id = k.shift_id where k.person_id = p_person and k.gone_at = now() and o.day = s.day)) then return yomit.err('twice'); end if;
   if exists (select from yomit.picks k join yomit.shifts o on o.id = k.shift_id where k.person_id = p_person and k.gone_at is null and not o.gone and o.day between s.day - 1 and s.day + 1
       and (o.day + o.starts, o.day + o.ends + case when o.ends <= o.starts then interval '1 day' else interval '0' end)
         overlaps (s.day + s.starts, s.day + s.ends + case when s.ends <= s.starts then interval '1 day' else interval '0' end)) then return yomit.err('overlap'); end if;
@@ -798,10 +813,11 @@ end $$;
 
 create or replace function public.yomit_pick(p_token text, p_shift uuid) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
-declare v yomit.people := yomit.who(p_token);
+declare v yomit.people := yomit.who(p_token); r jsonb;
 begin
   if v.id is null then return yomit.no('out', p_token); end if;
-  return yomit.take(p_shift, v.id, v.id, false);
+  r := yomit.take(p_shift, v.id, v.id, false);
+  return case when r ->> 'error' = 'twice' then yomit.twice(p_token) else r end;
 end $$;
 
 -- There is no way to say whose choice to cancel: it is always the one of the phone that is asking.
@@ -823,10 +839,10 @@ end $$;
 -- ---------- only the manager (and the dev) ----------
 create or replace function public.yomit_assign(p_token text, p_shift uuid, p_person uuid, p_on boolean) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
-declare v yomit.people := yomit.who(p_token, 'manager');
+declare v yomit.people := yomit.who(p_token, 'manager'); r jsonb;
 begin
   if v.id is null then return yomit.no('manager', p_token); end if;
-  if p_on then return yomit.take(p_shift, p_person, v.id, true); end if;
+  if p_on then r := yomit.take(p_shift, p_person, v.id, true); return case when r ->> 'error' = 'twice' then yomit.twice(p_token) else r end; end if;
   update yomit.picks set gone_at = now() where shift_id = p_shift and person_id = p_person and gone_at is null;
   if found then perform yomit.note(v.id, 'unpick', jsonb_build_object('shift', p_shift, 'person', p_person)); end if;
   return jsonb_build_object('ok', true);
@@ -847,7 +863,7 @@ begin
     perform yomit.note(v.id, 'unpick', jsonb_build_object('shift', p_from, 'person', p_person));
   exception when raise_exception then null; -- the update above is undone here, and r still says why
   end;
-  return r;
+  return case when r ->> 'error' = 'twice' then yomit.twice(p_token) else r end;
 end $$;
 
 create or replace function public.yomit_shift_save(p_token text, p_id uuid, p_day date, p_starts time, p_ends time, p_title text, p_need int) returns jsonb
@@ -865,6 +881,8 @@ begin
     select * into s from yomit.shifts where id = p_id and not gone for update;
     if s.id is null then return yomit.err('gone'); end if;
     if (select count(*) from yomit.picks where shift_id = s.id and gone_at is null) > p_need then return yomit.err('many'); end if;
+    if p_day <> s.day and exists (select from yomit.picks k join yomit.picks k2 on k2.person_id = k.person_id and k2.gone_at is null join yomit.shifts o on o.id = k2.shift_id and not o.gone and o.day = p_day and o.id <> s.id
+      where k.shift_id = s.id and k.gone_at is null) then return yomit.twice(p_token); end if;
     v_was := yomit.shift_text(s.day, s.starts, s.ends, s.title);
     update yomit.shifts set week = v_week, day = p_day, starts = p_starts, ends = p_ends, title = yomit.tidy(p_title, 40), need = p_need where id = s.id;
   end if;
@@ -1161,7 +1179,7 @@ begin
   if v_role is null then return yomit.no('out', p_token); end if;
   b := (a + interval '1 month')::date;
   return jsonb_build_object('ok', true, 'role', v_role, 'month', a, 'viewers', yomit.my_viewers(),
-    'rows', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'shift', x.shift, 'person', x.person_id, 'mine', coalesce(x.person_id = yomit.me(), false), 'name', x.name, 'place', x.place, 'day', x.day, 'min', x.minutes, 'rate', w.rate, 'tip', w.tip) order by x.day, x.shift, x.source)
+    'rows', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'shift', x.shift, 'person', x.person_id, 'mine', coalesce(x.person_id = yomit.me(), false), 'name', x.name, 'place', x.place, 'day', x.day, 'min', x.minutes, 'rate', w.rate, 'tip', w.tip) || case when x.added_at is null then '{}'::jsonb else jsonb_build_object('added', true, 'late', x.late, 'undo', x.added_at > now() - interval '1 day') end || case when x.starts is null then '{}'::jsonb else jsonb_build_object('starts', to_char(x.starts, 'HH24:MI'), 'ends', to_char(x.ends, 'HH24:MI')) end order by x.day, x.shift, x.source)
       from yomit.hours x left join yomit.wages w on w.hour_id = x.id where x.day >= a and x.day < b and x.gone_at is null), '[]') || yomit.trial_rows(a, b),
     'tips', coalesce((select jsonb_agg(jsonb_build_object('shift', t.shift, 'day', t.day, 'place', t.place, 'amount', t.amount) order by t.day, t.shift)
       from yomit.tips t where t.day >= a and t.day < b and t.amount > 0), '[]'));
@@ -1178,7 +1196,7 @@ begin
   if v_role is null then return yomit.no('out', p_token); end if;
   if p_from is null or p_to is null or p_to < p_from or p_to - p_from > 62 then return yomit.err('bad'); end if;
   return jsonb_build_object('ok', true, 'role', v_role, 'from', p_from, 'to', p_to, 'viewers', yomit.my_viewers(),
-    'rows', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'shift', x.shift, 'person', x.person_id, 'mine', coalesce(x.person_id = yomit.me(), false), 'name', x.name, 'place', x.place, 'day', x.day, 'min', x.minutes, 'rate', w.rate, 'tip', w.tip) order by x.day, x.shift, x.source)
+    'rows', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'shift', x.shift, 'person', x.person_id, 'mine', coalesce(x.person_id = yomit.me(), false), 'name', x.name, 'place', x.place, 'day', x.day, 'min', x.minutes, 'rate', w.rate, 'tip', w.tip) || case when (select yomit.sees_boss()) then jsonb_build_object('source', x.source) else '{}'::jsonb end || case when x.added_at is null then '{}'::jsonb else jsonb_build_object('added', true, 'late', x.late, 'undo', x.added_at > now() - interval '1 day') end || case when x.starts is null then '{}'::jsonb else jsonb_build_object('starts', to_char(x.starts, 'HH24:MI'), 'ends', to_char(x.ends, 'HH24:MI')) end order by x.day, x.shift, x.source)
       from yomit.hours x left join yomit.wages w on w.hour_id = x.id where x.day between p_from and p_to and x.gone_at is null and ((select yomit.sees_boss()) or x.person_id = (select yomit.me()))), '[]') || yomit.trial_rows(p_from, p_to + 1),
     'tips', coalesce((select jsonb_agg(jsonb_build_object('shift', t.shift, 'day', t.day, 'place', t.place, 'amount', t.amount) order by t.day, t.shift)
       from yomit.tips t where t.day between p_from and p_to and t.amount > 0), '[]'));
@@ -1225,7 +1243,7 @@ $$;
 
 create or replace function public.yomit_hours_save(p_token text, p_rows jsonb, p_tips jsonb, p_remove jsonb) returns jsonb
 language plpgsql volatile security invoker set search_path = '' as $$
-declare v_shifts text[]; v_was jsonb; v_now jsonb; n int; v_before jsonb; v_after jsonb;
+declare v_shifts text[]; v_was jsonb; v_now jsonb; n int; v_before jsonb; v_after jsonb; v_twice jsonb;
 begin
   perform set_config('yomit.token', coalesce(p_token, ''), true);
   if not yomit.is_boss() then return yomit.no('manager', p_token); end if;
@@ -1234,6 +1252,7 @@ begin
   select array_agg(distinct q.s) into v_shifts from (
     select x ->> 'shift' as s from jsonb_array_elements(p_rows) x union all select x ->> 'shift' from jsonb_array_elements(p_tips) x
     union all select split_part(x, '/', 1) from jsonb_array_elements_text(p_remove) x) q;
+  perform pg_advisory_xact_lock(8378); -- a worker may be adding the same date right now
   v_was := yomit.shape(v_shifts);
   v_before := (select coalesce(jsonb_object_agg(q.shift, q.x), '{}') from (select h.shift, jsonb_agg(jsonb_build_array(h.source, h.day, h.minutes, h.person_id) order by h.source) x from yomit.hours h where h.shift = any (v_shifts) and h.gone_at is null group by h.shift) q);
   -- "new" is said by an app that already knows the corrections (version 22). From an older one, what was corrected here is not brought back.
@@ -1242,7 +1261,7 @@ begin
       yomit.tidy(x ->> 'place', 60), (x ->> 'day')::date, (x ->> 'min')::int from jsonb_array_elements(p_rows) x
     where x ->> 'new' is not null or not exists (select from yomit.hours h, jsonb_array_elements(h.was) w where h.source = x ->> 'source' and h.gone_at is null
       and (w ->> 'day')::date = (x ->> 'day')::date and (w ->> 'min')::int = (x ->> 'min')::int and yomit.really((w ->> 'person')::uuid) is not distinct from yomit.really((x ->> 'person')::uuid))
-    on conflict (source) do update set shift = excluded.shift, person_id = excluded.person_id, name = excluded.name, place = excluded.place, day = excluded.day, minutes = excluded.minutes, gone_at = null, at = now();
+    on conflict (source) do update set shift = excluded.shift, person_id = excluded.person_id, name = excluded.name, place = excluded.place, day = excluded.day, minutes = excluded.minutes, gone_at = null, at = now(), starts = case when o.minutes = excluded.minutes then o.starts end, ends = case when o.minutes = excluded.minutes then o.ends end;
   insert into yomit.wages (hour_id, rate) select o.id, (x ->> 'rate')::int from jsonb_array_elements(p_rows) x join yomit.hours o on o.source = x ->> 'source'
     on conflict (hour_id) do update set rate = excluded.rate;
   insert into yomit.tips (shift, day, place, amount)
@@ -1250,13 +1269,19 @@ begin
       yomit.tidy(x ->> 'place', 60), (x ->> 'amount')::int from jsonb_array_elements(p_tips) x
     on conflict (shift) do update set day = excluded.day, place = excluded.place, amount = excluded.amount;
   update yomit.hours set gone_at = now() where source in (select jsonb_array_elements_text(p_remove)) and gone_at is null;
+  -- One person, one shift on a date. Only for what is new here: what was already written like this before stays as it is, and can be sent again.
+  select jsonb_agg(distinct jsonb_build_object('name', h.name, 'day', h.day)) into v_twice from yomit.hours h where h.shift = any (v_shifts) and h.gone_at is null and h.person_id is not null
+    and exists (select from yomit.hours o where o.person_id = h.person_id and o.day = h.day and o.id <> h.id and o.gone_at is null)
+    and not exists (select from jsonb_array_elements(v_before -> h.shift) b where b ->> 0 = h.source and (b ->> 1)::date = h.day and (b ->> 3)::uuid = h.person_id);
+  if v_twice is not null then raise exception 'twice' using errcode = 'YM001'; end if;
   v_now := yomit.shape(v_shifts);
   update yomit.wages w set tip = null from yomit.hours o where o.id = w.hour_id and w.tip is not null and o.shift in (select k.key from jsonb_each(v_now) k where k.value is distinct from v_was -> k.key);
   v_after := (select coalesce(jsonb_object_agg(q.shift, q.x), '{}') from (select h.shift, jsonb_agg(jsonb_build_array(h.source, h.day, h.minutes, h.person_id) order by h.source) x from yomit.hours h where h.shift = any (v_shifts) and h.gone_at is null group by h.shift) q);
   perform yomit.told_hours((select array_agg(s) from unnest(v_shifts) s where v_before -> s is distinct from v_after -> s));
   select count(*) into n from yomit.hours where gone_at is null;
   return jsonb_build_object('ok', true, 'n', n);
-exception when foreign_key_violation then return yomit.err('gone');
+exception when sqlstate 'YM001' then return yomit.twice(p_token) || jsonb_build_object('list', v_twice); -- nothing of it was saved
+  when foreign_key_violation then return yomit.err('gone');
   when check_violation or not_null_violation or invalid_text_representation or datetime_field_overflow or invalid_datetime_format or numeric_value_out_of_range or cardinality_violation or string_data_right_truncation then return yomit.err('bad');
 end $$;
 
@@ -1333,21 +1358,28 @@ begin
 end $$;
 -- Corrects one shift of one worker. Only what is not null changes. The date belongs to the whole shift, so it changes for everyone in it and
 -- for its tip. The wage for an hour and the shares of the tip stay as they are.
-create or replace function public.yomit_hour_fix(p_token text, p_hour uuid, p_min int default null, p_day date default null, p_person uuid default null) returns jsonb
+-- p_rate only fills a wage that is missing, for a worker who added a shift before the manager ever wrote a wage.
+drop function if exists public.yomit_hour_fix(text, uuid, int, date, uuid); -- the one from before version 23
+create or replace function public.yomit_hour_fix(p_token text, p_hour uuid, p_min int default null, p_day date default null, p_person uuid default null, p_rate int default null) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
 declare v yomit.people := yomit.who(p_token, 'manager'); h yomit.hours; v_person uuid; v_name text;
 begin
   if v.id is null then return yomit.no('manager', p_token); end if;
+  perform pg_advisory_xact_lock(8378);
   select * into h from yomit.hours where id = p_hour and gone_at is null for update;
   if h.id is null then return yomit.err('gone'); end if;
-  if p_min not between 1 and 1440 or p_day not between '2020-01-01' and '2099-12-31' then return yomit.err('bad'); end if;
+  if p_rate not between 1 and 999900 or p_min not between 1 and 1440 or p_day not between '2020-01-01' and '2099-12-31' then return yomit.err('bad'); end if;
   v_person := h.person_id; v_name := h.name;
   if p_person is distinct from h.person_id and p_person is not null then
     select id, name into v_person, v_name from yomit.people where id = p_person and active;
     if v_person is null then return yomit.err('gone'); end if;
     if exists (select from yomit.hours o where o.shift = h.shift and o.id <> h.id and o.person_id = v_person and o.gone_at is null) then return yomit.err('inside'); end if;
   end if;
+  if exists (select from yomit.hours x join yomit.hours o on o.shift <> x.shift and o.gone_at is null and o.day = coalesce(p_day, x.day) and o.person_id = case when x.id = h.id then v_person else x.person_id end
+    where x.shift = h.shift and x.gone_at is null and (x.day <> coalesce(p_day, x.day) or (x.id = h.id and x.person_id is distinct from v_person))) then return yomit.twice(p_token); end if;
+  if p_rate is not null then update yomit.wages set rate = p_rate where hour_id = h.id and rate = 0; if h.added_at is not null then update yomit.hours set at = now() where id = h.id; end if; end if;
   update yomit.hours x set was = coalesce(x.was, '[]') || jsonb_build_object('day', x.day, 'min', x.minutes, 'person', x.person_id), day = coalesce(p_day, x.day), at = now(),
+      starts = case when x.id = h.id and p_min <> x.minutes then null else x.starts end, ends = case when x.id = h.id and p_min <> x.minutes then null else x.ends end,
       minutes = case when x.id = h.id then coalesce(p_min, x.minutes) else x.minutes end, person_id = case when x.id = h.id then v_person else x.person_id end, name = case when x.id = h.id then v_name else x.name end
     where x.shift = h.shift and x.gone_at is null and (x.day <> coalesce(p_day, x.day) or (x.id = h.id and (x.minutes <> coalesce(p_min, x.minutes) or x.person_id is distinct from v_person)));
   if p_day is not null then update yomit.tips set day = p_day where shift = h.shift and day <> p_day; end if;
@@ -1366,6 +1398,70 @@ begin
         select yomit.really((l.detail ->> 'person')::uuid) id, l.detail ->> 'was' old from yomit.log l where l.action = 'person_name' and l.detail ? 'was'
         union all select m.merged_into, m.name from yomit.people m where m.merged_into is not null) o on o.id = p.id where p.active group by p.id) q), '{}'),
     'rows', coalesce((select jsonb_agg(jsonb_build_object('source', h.source, 'shift', h.shift, 'person', h.person_id, 'name', h.name, 'place', h.place, 'day', h.day, 'min', h.minutes, 'rate', w.rate, 'was', h.was)) from yomit.hours h join yomit.wages w on w.hour_id = h.id where h.was is not null and h.gone_at is null), '[]'));
+end $$;
+
+-- ---------- a shift that the worker writes ----------
+-- A worker or a leader adds a shift of their own, of today or of the last 90 days. There is no way to say whose shift it is: it is always the one of the
+-- phone that is asking. There is no way to say a wage either: it is the last one that the manager wrote for this person, and 0 if there is none yet.
+-- p_id is made by the phone, so an answer that got lost does not write it twice. With hours from and to, the length is counted here.
+create or replace function public.yomit_shift_add(p_token text, p_id uuid, p_day date, p_place uuid default null, p_min int default null, p_starts time default null, p_ends time default null) returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare v yomit.people := yomit.who(p_token); v_today date := yomit.now_here()::date; v_min int := p_min; v_place text := ''; v_source text; v_hour uuid; o yomit.hours;
+begin
+  if v.id is null then return yomit.no('out', p_token); end if;
+  if v.role not in ('worker', 'leader') then return yomit.err('rank'); end if;
+  if p_id is null or p_day is null or (p_starts is null) <> (p_ends is null) then return yomit.err('bad'); end if;
+  if p_starts is not null then v_min := (extract(epoch from p_ends - p_starts)::int / 60 + 1440) % 1440; end if;
+  if v_min is null or v_min not between 1 and 1440 then return yomit.err('bad'); end if;
+  if p_day not between v_today - 90 and v_today then return yomit.err('day'); end if;
+  if p_place is not null then
+    select name into v_place from yomit.places where id = p_place and not gone;
+    if v_place is null then return yomit.err('gone'); end if;
+  end if;
+  v_source := 'w' || replace(p_id::text, '-', '') || '/r' || replace(p_id::text, '-', '');
+  perform pg_advisory_xact_lock(8378);
+  select * into o from yomit.hours where source = v_source;
+  if o.id is not null then return case when o.person_id = v.id and o.gone_at is null then jsonb_build_object('ok', true) else yomit.err('bad') end; end if;
+  if exists (select from yomit.hours where person_id = v.id and day = p_day and gone_at is null) then return yomit.twice(p_token); end if;
+  if (select count(*) from yomit.hours where person_id = v.id and added_at > now() - interval '1 hour') >= 20 then return yomit.err('toofast'); end if;
+  insert into yomit.hours (source, shift, person_id, name, place, day, minutes, starts, ends, added_at, late)
+    values (v_source, split_part(v_source, '/', 1), v.id, v.name, left(v_place, 60), p_day, v_min, p_starts, p_ends, now(), p_day < v_today) returning id into v_hour;
+  insert into yomit.wages (hour_id, rate) values (v_hour, coalesce((select w.rate from yomit.hours h join yomit.wages w on w.hour_id = h.id
+    where h.person_id = v.id and h.gone_at is null and w.rate > 0 and h.id <> v_hour order by h.day desc, h.at desc limit 1), 0));
+  perform yomit.note(v.id, 'add', jsonb_build_object('day', p_day, 'min', v_min, 'place', v_place, 'late', p_day < v_today));
+  return jsonb_build_object('ok', true);
+end $$;
+-- Taking back a shift that a worker added. The manager and the dev always can, and the worker only their own and only in the first day. The row stays, marked as gone.
+create or replace function public.yomit_shift_cancel(p_token text, p_hour uuid) returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare v yomit.people := yomit.who(p_token); h yomit.hours;
+begin
+  if v.id is null then return yomit.no('out', p_token); end if;
+  perform pg_advisory_xact_lock(8378);
+  select * into h from yomit.hours where id = p_hour and added_at is not null and gone_at is null and (person_id = v.id or v.role in ('dev', 'manager')) for update;
+  if h.id is null then return yomit.err('gone'); end if;
+  if v.role not in ('dev', 'manager') and h.added_at < now() - interval '1 day' then return yomit.err('closed'); end if;
+  if exists (select from yomit.tips where shift = h.shift and amount > 0) then return yomit.err('tipped'); end if;
+  update yomit.hours set gone_at = now(), at = now() where id = h.id;
+  perform yomit.note(v.id, 'add_cancel', jsonb_build_object('person', h.person_id, 'day', h.day, 'min', h.minutes, 'place', h.place));
+  return jsonb_build_object('ok', true);
+end $$;
+-- What a worker needs for the form: only the names of the places, without the notes about them.
+create or replace function public.yomit_add_places(p_token text) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if (yomit.who(p_token)).id is null and (yomit.trial_of(p_token)).id is null then return yomit.no('out', p_token); end if;
+  return jsonb_build_object('ok', true, 'list', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name) order by p.name) from yomit.places p where not p.gone), '[]'));
+end $$;
+-- What the workers added, for the manager and the dev: for the list on the screen, and for the phone where the hours are written.
+create or replace function public.yomit_added(p_token text) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+declare v yomit.people := yomit.who(p_token, 'manager');
+begin
+  if v.id is null then return yomit.no('manager', p_token); end if;
+  return jsonb_build_object('ok', true, 'rows', coalesce((select jsonb_agg(jsonb_build_object('id', h.id, 'source', h.source, 'shift', h.shift, 'person', h.person_id, 'name', h.name, 'place', h.place, 'day', h.day, 'min', h.minutes, 'rate', w.rate,
+      'starts', to_char(h.starts, 'HH24:MI'), 'ends', to_char(h.ends, 'HH24:MI'), 'late', h.late, 'gone', h.gone_at is not null, 'at', h.added_at) order by h.added_at desc)
+    from yomit.hours h join yomit.wages w on w.hour_id = h.id where h.added_at > now() - interval '400 days'), '[]'));
 end $$;
 
 -- A small sign of life, so the free project is not put to sleep. It shows nothing and changes one time stamp.
@@ -1419,7 +1515,7 @@ create or replace function yomit.hours_text(p_min int) returns text language sql
 create or replace function yomit.log_tell() returns trigger language plpgsql volatile set search_path = '' as $$
 declare v_who text; s yomit.shifts; v_name text; v_text text; d jsonb := new.detail;
 begin
-  if new.action not in ('pick', 'unpick', 'shift', 'shift_remove', 'hour_fix', 'hours', 'week_copy', 'restore') or new.person_id is null then return null; end if;
+  if new.action not in ('pick', 'unpick', 'shift', 'shift_remove', 'hour_fix', 'hours', 'week_copy', 'restore', 'add', 'add_cancel') or new.person_id is null then return null; end if;
   select name into v_who from yomit.people where id = new.person_id and role <> 'manager';
   if v_who is null or v_who like 'בדיקה %' then return null; end if;
   if d ? 'shift' then
@@ -1438,6 +1534,9 @@ begin
     select name into v_name from yomit.people where id = (d -> 'now' ->> 'person')::uuid;
     v_text := 'תיקון שעות של ' || coalesce(v_name, 'עובד בלי שם') || ', ' || to_char((d -> 'now' ->> 'day')::date, 'FMDD.FMMM') || ': ' || yomit.hours_text((d -> 'now' ->> 'min')::int) || ' שעות (היה: ' || to_char((d -> 'was' ->> 'day')::date, 'FMDD.FMMM') || ', ' || yomit.hours_text((d -> 'was' ->> 'min')::int) || ')';
   elsif new.action = 'hours' then v_text := 'עדכון שעות: ' || (d ->> 'text');
+  elsif new.action in ('add', 'add_cancel') then
+    v_text := case new.action when 'add' then case when (d ->> 'late')::boolean then 'משמרת נוספה מאוחר: ' else 'משמרת נוספה: ' end else 'ביטול משמרת שנוספה: ' end
+      || to_char((d ->> 'day')::date, 'FMDD.FMMM') || ', ' || yomit.hours_text((d ->> 'min')::int) || ' שעות' || case when d ->> 'place' <> '' then ', ' || (d ->> 'place') else '' end;
   elsif new.action = 'week_copy' then v_text := 'העתקת משמרות לשבוע של ' || to_char((d ->> 'to')::date, 'FMDD.FMMM');
   else v_text := 'הסידור הוחזר לעותק ישן';
   end if;
@@ -1592,7 +1691,7 @@ end $$;
 -- ---------- who may see and change what (Row Level Security) ----------
 -- "me" is the person of the phone that is asking. "is_boss" is the manager or the dev. "my_people" is the group of a leader.
 grant usage on schema yomit to anon; -- the name only. Every table stays closed, except what is written here, and all of it has policies.
-grant execute on function yomit.me(), yomit.my_role(), yomit.is_boss(), yomit.my_people(text), yomit.my_viewers(), yomit.week_shown(date), yomit.week_of(date), yomit.err(text), yomit.no(text, text), yomit.sees_boss(), yomit.trial_group(), yomit.trial_rows(date, date), yomit.stopped(), yomit.tidy(text, int), yomit.shape(text[]), yomit.twin(uuid), yomit.really(uuid), yomit.told_hours(text[]) to anon;
+grant execute on function yomit.me(), yomit.my_role(), yomit.is_boss(), yomit.my_people(text), yomit.my_viewers(), yomit.week_shown(date), yomit.week_of(date), yomit.err(text), yomit.no(text, text), yomit.sees_boss(), yomit.trial_group(), yomit.trial_rows(date, date), yomit.stopped(), yomit.tidy(text, int), yomit.shape(text[]), yomit.twin(uuid), yomit.really(uuid), yomit.told_hours(text[]), yomit.twice(text) to anon;
 grant select, insert, update on yomit.hours, yomit.wages, yomit.tips to anon; -- there is no delete for anyone
 grant select (id, name, role, active, num, coded) on yomit.people to anon; -- never the mark of a code
 grant select (id, name, leader_id, see_shifts, see_hours, see_wages) on yomit.groups to anon;

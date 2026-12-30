@@ -1,6 +1,6 @@
 'use strict';
 /* יומית: משמרות ורווחים. Everything is kept on the phone, under names that start with "yomit." */
-const VERSION = 25;
+const VERSION = 26;
 const KEY = 'yomit.data', KEY_OLD = 'yomit.before', KEY_BACKUP = 'yomit.backup', KEY_BROKEN = 'yomit.broken';
 const KEY_DRAFT = 'yomit.draft', KEY_PASS = 'yomit.pass', KEY_PASSOK = 'yomit.passok', KEY_ALWAYS = 'yomit.always', KEY_TRIES = 'yomit.tries', KEY_LATER = 'yomit.installlater';
 const KEY_GUIDE = 'yomit.guide', KEY_INSTALLED = 'yomit.installed';
@@ -100,8 +100,10 @@ function clean(raw) {
   const workers = obj(raw.workers).map((w) => ({ id: id(w.id), name: text(w.name) || 'בלי שם', rate: num(w.rate, 9999, RATE), gone: w.gone === true }));
   const known = new Map([places, workers].map((list) => [list, new Set(list.map((x) => x.id))]));
   const has = (list, v) => (known.get(list).has(v) ? v : null);
+  /* A shift that the worker added: whether it was late, and the hours from and to if they were written. */
+  const hour = (v) => (typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : null), added = (a) => ({ late: a.late === true, min: Math.round(num(a.min, 1440, 0)), ...(hour(a.starts) && hour(a.ends) ? { starts: a.starts, ends: a.ends } : {}) });
   const shifts = obj(raw.shifts).filter((s) => goodDate(s.date)).map((s) => ({
-    id: id(s.id), date: s.date, placeId: has(places, s.placeId), tip: num(s.tip, 999999, null), checks: checks(s.checks),
+    id: id(s.id), date: s.date, placeId: has(places, s.placeId), tip: num(s.tip, 999999, null), checks: checks(s.checks), ...(s.add && typeof s.add === 'object' ? { add: added(s.add) } : {}),
     rows: obj(Array.isArray(s.rows) ? s.rows : []).map((r) => ({ id: id(r.id), workerId: has(workers, r.workerId), min: Math.round(num(r.min, 1440, 0)), rate: num(r.rate, 9999, RATE) })),
   }));
   return { v: 1, places, workers, shifts };
@@ -453,7 +455,7 @@ function dayCard(date, shifts) {
   return h('section', { class: 'card glass' },
     h('div', { class: 'top' }, h('h2', {}, dayName(date)), h('strong', {}, money(t.all))),
     shifts.map((s) => h('div', { class: 'shift go', onclick: () => openShift(s) }, /* a press on a name opens the worker, and anywhere else the shift */
-      h('button', { type: 'button', class: 'shift-place' }, icon('pin'), placeName(s.placeId), shiftChecks(s).length ? h('span', { class: 'tag' }, 'לבדוק') : null, h('small', {}, 'עריכה')),
+      h('button', { type: 'button', class: 'shift-place' }, icon('pin'), placeName(s.placeId), shiftChecks(s).length ? h('span', { class: 'tag' }, 'לבדוק') : null, s.add?.late ? h('span', { class: 'tag late' }, LATE) : null, h('small', {}, 'עריכה')),
       s.rows.map((r) => line(localName(r.workerId, date.slice(0, 7)), `${clock(r.min)} שעות`, money(pay(r.min, r.rate)))),
       line('טיפ', '', s.tip === null ? 'לא נרשם' : money(Math.round(s.tip * 100))))),
     workers ? h('div', { class: 'shift' }, h('b', {}, 'סיכום היום לכל עובד'), workers) : null,
@@ -624,7 +626,9 @@ function openShift(shift, unsaved, start = {}) {
     checks.replaceChildren(...draft.checks.map((c) => h('div', { class: 'check' }, h('span', { class: 'tag' }, 'לבדוק'), h('p', {}, c.text),
       h('button', { class: 'btn', onclick: () => { draft.checks = draft.checks.filter((x) => x !== c); drawChecks(); keep(); } }, 'בדקתי, זה נכון'))));
   }
+  let busy = false;
   async function store() {
+    if (busy) return undefined;
     const fail = (t) => { error.textContent = t; };
     if (!goodDate(draft.date)) return fail('צריך לבחור תאריך.');
     if (!draft.placeId) return fail('צריך לבחור מקום עבודה.');
@@ -635,6 +639,7 @@ function openShift(shift, unsaved, start = {}) {
     if (draft.date !== shift?.date && dateOf(draft.date) - new Date() > 31 * 864e5 && !await ask('התאריך רחוק', `בחרת ${dayName(draft.date)} ${draft.date.slice(0, 4)}. זה נכון?`, 'כן, זה נכון')) return undefined;
     /* What was corrected no longer needs checking. */
     const old = shift ? JSON.parse(before) : null;
+    busy = true; const twice = await alreadyThere(draft, old).finally(() => { busy = false; }); if (!win.el.isConnected) return undefined; if (twice) return fail(twice);
     draft.checks = draft.checks.filter((c) => {
       const row = draft.rows.find((r) => r.id === c.row), was = old?.rows.find((r) => r.id === c.row);
       if (c.kind === 'tip') return draft.tip === null;

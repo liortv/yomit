@@ -338,3 +338,4 @@ span.state.doing { background: var(--gold); color: #241A00; } span.state.done { 
 .talk { display: flex; flex-direction: column; gap: 10px; margin: 14px 0; } .msg { align-self: flex-end; max-width: 86%; padding: 10px 14px; border-radius: 18px; background: var(--faint); border: 1px solid var(--line); }
 .msg.me { align-self: flex-start; background: rgb(13 124 96 / .55); border-color: var(--mint); } .msg p { margin: 0; } .msg small { display: block; margin-top: 4px; color: var(--dim); font-size: 14px; }
 .btn.hot { border: 2px solid var(--gold); background: rgb(242 185 59 / .2); } .message .top .strong-name { min-width: 0; }
+.tag.late { flex: none; margin-inline-start: 6px; } .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; } .tags .tag.late { margin: 0; }

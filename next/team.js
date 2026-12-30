@@ -4,7 +4,7 @@
 const SERVER = { url: 'https://feadbiuajeifwhdapeom.supabase.co', key: 'sb_publishable_KRYpq2sa56AjC1BCddj_GQ_1zf6GswV' };
 const KEY_TEAM = 'yomit.team', KEY_NEWTOKEN = 'yomit.teamtoken', KEY_TEAMLAST = 'yomit.teamlast', KEY_TEAMLINK = 'yomit.teamlink', KEY_MODE = 'yomit.mode', KEY_TEAMOUT = 'yomit.teamout', KEY_HALT = 'yomit.halt';
 const teamOn = () => DEMO || !!(SERVER.url && SERVER.key);
-const T = { data: null, week: null, note: '', offline: '', turn: 0, busy: false, anyway: false, halted: false, news: 0, knocks: 0, chats: 0, told: '', places: null, placesAt: 0 };
+const T = { data: null, week: null, note: '', offline: '', turn: 0, busy: false, anyway: false, halted: false, news: 0, knocks: 0, chats: 0, told: '', places: null, placesAt: 0, addWait: true, pays: new Set() };
 let teamShell = false, leaveShell = null;
 
 const WHY = {
@@ -19,6 +19,7 @@ Object.assign(WHY, {
   weak: 'הקוד חלש מדי. צריך לפחות 10 סימנים, גם אותיות באנגלית וגם מספרים, ולא אותו סימן שוב ושוב.', short: 'הקוד קצר מדי. צריך לפחות 6 אותיות באנגלית או מספרים.', taken: 'הקוד הזה כבר תפוס. בחר קוד אחר.',
 });
 Object.assign(WHY, { private: 'הצ\'אט הזה הוא רק בין המתכנת לבין מי שכתב את ההודעה.', rank: 'אי אפשר לעשות את זה למי שבדרגה הזאת.', dev: 'רק המתכנת יכול לעשות את זה.', much: 'נשלחו הרבה הודעות בשעה האחרונה. נסה שוב מאוחר יותר.', place: 'כבר יש מקום בשם הזה.', early: 'הגרסה הזאת עוד לא פתוחה לך. סגור את יומית ופתח אותה שוב.', inside: 'העובד הזה כבר רשום במשמרת הזאת.', both: 'שניהם רשומים באותה משמרת.', noback: 'כבר אי אפשר לעבור לגרסה הזאת. המסך יתעדכן עוד רגע.' });
+Object.assign(WHY, { twice: 'כבר קיימת משמרת בתאריך הזה.', day: 'אפשר להוסיף משמרת מהיום, או עד 90 ימים אחורה.', tipped: 'כבר נרשם טיפ למשמרת הזאת. מוחקים קודם את הטיפ.', toofast: 'נוספו הרבה משמרות בשעה האחרונה. נסה שוב מאוחר יותר.' });
 /* The ranks, from the highest. What each one may do is decided in server/setup.sql, and these are only the names. */
 const RANK = { dev: 'מתכנת', manager: 'מנהל', leader: 'ראש צוות', worker: 'עובד' }, isTop = (role) => role === 'dev' || role === 'manager';
 const why = (e) => WHY[e] || WHY.again;
@@ -177,9 +178,14 @@ async function askStatus() {
     if (NEXT && r.may < VERSION) { goRegular('הגרסה החדשה עוד לא פתוחה לך.'); return; }
     offerNext(r.may);
     if (['news', 'knocks', 'chats'].some((k) => (r[k] || 0) !== T[k])) { for (const k of ['news', 'knocks', 'chats']) T[k] = r[k] || 0; if (showing()) redrawTeam(); else if (ready && tab === 'home' && !document.querySelector('dialog[open]')) draw(true); }
+    /* A worker chose, left or added a shift: every screen of the manager and the dev that is open hears it now. */
+    if ('mark' in r && r.mark !== T.mark) {
+      const first = T.mark === undefined; T.mark = r.mark; T.addWait = true; T.spanAt = 0; if (showing() && !first) loadTeam();
+      if (!first) for (const x of T.pays) if (x.win.el.isConnected) x.load(); else T.pays.delete(x);
+    }
     if (token) { flushReports(); flushCrashes(); }
     if (token && r.in) pushAgain();
-    if (token && r.in) takePrepared().then(syncFixes);
+    if (token && r.in) takePrepared().then(syncFixes).then(takeAdded);
     /* The server learns the version of this phone also when only the hours are open. */
     if (token && r.in && T.told !== token) { T.told = token; if (!T.data) call('state', { p_token: token, p_app: VERSION }); }
     if (token && !r.in && !H.on) loadTeam(); /* the phone was released, or there is a new code */
@@ -695,6 +701,7 @@ function weekCards() {
     knockCard(), newsCard(), chatCard(),
     h('section', { class: 'hello' }, h('h2', {}, `שלום ${d.me.name}`), h('p', {}, dev ? 'אתה המתכנת. הכול פתוח בפניך' : boss ? 'אתה המנהל של הסידור' : leads && !mine ? 'אתה ראש צוות' : mine ? `בחרת ${mine === 1 ? 'משמרת אחת' : `${mine} משמרות`} בשבוע הזה` : 'עוד לא בחרת משמרות בשבוע הזה')),
     off ? null : h('button', { class: 'tile glass wide team-tile', onclick: () => openPay() }, icon('sum'), h('span', {}, h('strong', {}, boss ? 'סיכום עובדים' : 'השעות והשכר שלי'), h('small', {}, boss ? 'שעות, שכר וטיפים של כל עובד, לפי שבוע או חודש' : 'כמה עבדת וכמה הרווחת'))),
+    canAdd() ? h('button', { class: 'tile glass wide team-tile', onclick: openAdd1 }, icon('plus'), h('span', {}, h('strong', {}, 'הוסף משמרת'), h('small', {}, 'של היום, או מתאריך שעבר ששכחת לרשום'))) : null,
     leads && !off ? h('button', { class: 'tile glass wide team-tile', onclick: openGroup }, icon('team'), h('span', {}, h('strong', {}, 'הקבוצה שלי'), h('small', {}, 'העובדים שהמנהל שם בקבוצה שלך'))) : null,
     off ? h('section', { class: 'card glass alert' }, h('p', {}, T.offline)) : null,
     !boss && other ? h('button', { class: 'card glass alert', onclick: () => showWeek(other) }, icon('days'), h('span', {}, h('b', {}, 'שבוע נוסף פתוח לבחירה'), h('small', {}, 'לחץ כדי לבחור משמרות')), icon('left')) : null,
@@ -996,8 +1003,8 @@ function editGroup(g, done) {
 }
 
 /* ---------- the entrance of the dev, and of the manager ---------- */
-const NEED_SERVER = 22; /* the version of setup.sql that this app needs */
-const HISTORY = ['25: דף עובד מכל שם, צ\'אט בתוך הודעה על תקלה, והתראות לטלפון', '24: שכר וטיפ בכל יום בסידור, סיכום לפי שבוע או חודש, וגרסה חדשה קודם למתכנת, אחר כך למנהל ורק אז לכולם', '23: הודעות של משתמש הבדיקה מגיעות רק למתכנת, עם הסימון בדיקה', '22: דף לכל עובד, תיקון שם ומשמרת, ואיחוד של שמות כפולים', '21: סיכום עובדים, טבלה אחת לכל חודש', '20: צור קוד והחלף קוד לכל עובד, המשמרות של כל עובד ברשימה, ותיקונים למשמרות של דצמבר', '19: הודעות שטופלו עוברות לרשימה נפרדת, וקוד ניסיון למתכנת', '18: הגרסה של כל משתמש, ואזהרה על ניסיון כניסה ממכשיר אחר', '17: סידור נקי לפי ימים, מקומות עבודה משותפים, הודעות על תקלות וחזרה זמנית לגרסה קודמת', '16: תפריטים, צבע אחד, מי מחובר עכשיו והודעת גרסה חדשה', '15: כל הניהול במקום אחד, ודרך אחת להוסיף עובד', '14: גרסה חדשה יוצאת קודם רק למתכנת', '13: כל המשתמשים, מכשיר אחד לכל קוד, ועצירת האפליקציה', '12: התנתקות מהחשבון בהגדרות', '11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
+const NEED_SERVER = 23; /* the version of setup.sql that this app needs */
+const HISTORY = ['26: עובד מוסיף משמרת לבד, גם מתאריך שעבר, עצירה של משמרת כפולה, ואותו דף עובד מכל מקום', '25: דף עובד מכל שם, צ\'אט בתוך הודעה על תקלה, והתראות לטלפון', '24: שכר וטיפ בכל יום בסידור, סיכום לפי שבוע או חודש, וגרסה חדשה קודם למתכנת, אחר כך למנהל ורק אז לכולם', '23: הודעות של משתמש הבדיקה מגיעות רק למתכנת, עם הסימון בדיקה', '22: דף לכל עובד, תיקון שם ומשמרת, ואיחוד של שמות כפולים', '21: סיכום עובדים, טבלה אחת לכל חודש', '20: צור קוד והחלף קוד לכל עובד, המשמרות של כל עובד ברשימה, ותיקונים למשמרות של דצמבר', '19: הודעות שטופלו עוברות לרשימה נפרדת, וקוד ניסיון למתכנת', '18: הגרסה של כל משתמש, ואזהרה על ניסיון כניסה ממכשיר אחר', '17: סידור נקי לפי ימים, מקומות עבודה משותפים, הודעות על תקלות וחזרה זמנית לגרסה קודמת', '16: תפריטים, צבע אחד, מי מחובר עכשיו והודעת גרסה חדשה', '15: כל הניהול במקום אחד, ודרך אחת להוסיף עובד', '14: גרסה חדשה יוצאת קודם רק למתכנת', '13: כל המשתמשים, מכשיר אחד לכל קוד, ועצירת האפליקציה', '12: התנתקות מהחשבון בהגדרות', '11: חץ חזרה קבוע בכל מסך וחלון', '10: עולם בדיקה רק למתכנת, וכפתור יציאה', '9: חיבור לשרת האמיתי', '8: ארבע דרגות, קבוצות וראשי צוות', '7: שעות ושכר בשרת', '6: מצב בדיקה', '5: סידור עבודה משותף', '4: מדריך התקנה', '3: שמירה כפולה של הנתונים', '2: מסך בית וסיסמה', '1: משמרות, שכר וטיפים'];
 /* What everyone has, what waits for the dev, and the way between them. */
 function openVersions() {
   const box = h('div', {}); let live = null, next = null, failed = false;

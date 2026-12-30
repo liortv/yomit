@@ -34,6 +34,7 @@ function demoTake(shift, person, boss) {
   if (!boss && started(s)) return { error: 'past' };
   if (inside(s).some((k) => k.person === person)) return { ok: true };
   if (inside(s).length >= s.need) return { error: 'full' };
+  if (B.picks.some((k) => k.person === person && B.shifts.find((x) => x.id === k.shift).day === s.day) || B.hours.some((x) => x.person === person && x.day === s.day)) return { error: 'twice' };
   if (clash(s, person)) return { error: 'overlap' };
   B.picks.push({ shift, person });
   return { ok: true };
@@ -97,13 +98,13 @@ const DEMO_WORKER = {
   pay({ p_month }, me) {
     const m = p_month.slice(0, 7), boss = isTop(me.role), hours = demoLed(me, 'hours'), wages = demoLed(me, 'wages');
     return { ok: true, role: me.role, month: `${m}-01`, viewers: B.groups.filter((g) => g.leader && g.hours && g.members.includes(me.id)).map((g) => ({ name: personOf(g.leader).name, hours: true, wages: g.wages })),
-      rows: B.hours.filter((x) => x.day.startsWith(m) && (boss || x.person === me.id || hours.has(x.person))).sort((a, b) => a.day.localeCompare(b.day)).map(({ source, ...x }) => ({ id: source, ...x, mine: x.person === me.id, ...(boss || x.person === me.id || wages.has(x.person) ? {} : { rate: null, tip: null }) })),
+      rows: B.hours.filter((x) => x.day.startsWith(m) && (boss || x.person === me.id || hours.has(x.person))).sort((a, b) => a.day.localeCompare(b.day)).map(({ source, at, ...x }) => ({ id: source, ...x, ...(boss ? { source } : {}), ...(x.added ? { undo: Date.now() - at < 864e5 } : {}), mine: x.person === me.id, ...(boss || x.person === me.id || wages.has(x.person) ? {} : { rate: null, tip: null }) })),
       tips: boss ? B.tips.filter((t) => t.day.startsWith(m) && t.amount) : [] };
   },
   /* The same for any dates. A leader gets only their own here. */
   span({ p_from, p_to }, me) {
     const boss = isTop(me.role), now = (x) => x.day >= p_from && x.day <= p_to;
-    return { ok: true, role: me.role, from: p_from, to: p_to, viewers: DEMO_WORKER.pay({ p_month: p_from }, me).viewers, rows: B.hours.filter((x) => now(x) && (boss || x.person === me.id)).sort((a, b) => a.day.localeCompare(b.day)).map(({ source, ...x }) => ({ id: source, ...x, mine: x.person === me.id })), tips: boss ? B.tips.filter((t) => now(t) && t.amount) : [] };
+    return { ok: true, role: me.role, from: p_from, to: p_to, viewers: DEMO_WORKER.pay({ p_month: p_from }, me).viewers, rows: B.hours.filter((x) => now(x) && (boss || x.person === me.id)).sort((a, b) => a.day.localeCompare(b.day)).map(({ source, at, ...x }) => ({ id: source, ...x, ...(boss ? { source } : {}), ...(x.added ? { undo: Date.now() - at < 864e5 } : {}), mine: x.person === me.id })), tips: boss ? B.tips.filter((t) => now(t) && t.amount) : [] };
   },
   team({ p_week }, me) {
     const groups = B.groups.filter((g) => isTop(me.role) || g.leader === me.id), can = isTop(me.role) ? new Set(groups.flatMap((g) => g.members)) : demoLed(me, 'shifts');
@@ -111,9 +112,25 @@ const DEMO_WORKER = {
       shifts: B.shifts.filter((s) => s.week === weekOf(p_week)).sort((a, b) => (a.day + a.starts).localeCompare(b.day + b.starts)).flatMap((s) => inside(s).filter((k) => can.has(k.person)).map((k) => ({ person: k.person, day: s.day, starts: s.starts, ends: s.ends, title: s.title }))) };
   },
 };
+/* A shift that the worker adds, like on the real server. */
+Object.assign(DEMO_WORKER, {
+  add_places: () => ({ ok: true, list: B.places.filter((x) => !x.gone).map((x) => ({ id: x.id, name: x.name })) }),
+  shift_add({ p_id, p_day, p_place, p_min, p_starts, p_ends }, me) {
+    if (isTop(me.role)) return { error: 'rank' };
+    const at = (t) => +t.slice(0, 2) * 60 + +t.slice(3), min = p_starts && p_ends ? (at(p_ends) - at(p_starts) + 1440) % 1440 : p_min, source = `w${p_id}/r`; if (!goodDate(p_day) || !(min >= 1 && min <= 1440)) return { error: 'bad' };
+    if (p_day > today() || p_day < addDays(today(), -90)) return { error: 'day' };
+    if (B.hours.some((x) => x.source === source)) return { ok: true }; if (B.hours.some((x) => x.person === me.id && x.day === p_day)) return { error: 'twice' };
+    const last = B.hours.filter((x) => x.person === me.id && x.rate).sort((a, b) => b.day.localeCompare(a.day))[0];
+    B.hours.push({ source, at: Date.now(), shift: `w${p_id}`, person: me.id, name: me.name, place: B.places.find((x) => x.id === p_place)?.name || '', day: p_day, min, rate: last?.rate || 0, tip: null, added: true, late: p_day < today(), ...(p_starts ? { starts: p_starts, ends: p_ends } : {}) }); return { ok: true };
+  },
+  shift_cancel({ p_hour }, me) { const x = B.hours.find((y) => y.source === p_hour && y.added && (y.person === me.id || isTop(me.role))); if (!x) return { error: 'gone' }; B.hours = B.hours.filter((y) => y !== x); return { ok: true }; },
+});
+const demoTwice = (x, not) => B.hours.some((y) => y.person && y.person === x.person && y.day === x.day && y.source !== x.source && !not.includes(y.source));
 const demoShape = (shift) => JSON.stringify([B.tips.find((t) => t.shift === shift)?.amount, B.hours.filter((x) => x.shift === shift).map((x) => [x.source, x.min, x.person]).sort()]);
 const DEMO_BOSS = {
+  added: () => ({ ok: true, rows: [] }),
   hours_save({ p_rows, p_tips, p_remove }) {
+    const two = p_rows.filter((x) => { const old = B.hours.find((y) => y.source === x.source); return !(old && old.person === x.person && old.day === x.day) && demoTwice(x, p_remove); }); if (two.length) return { error: 'twice', list: two.map((x) => ({ name: x.name, day: x.day })) };
     const shifts = [...new Set([...p_rows, ...p_tips].map((x) => x.shift).concat(p_remove.map((k) => k.split('/')[0])))], was = shifts.map(demoShape);
     for (const r of p_rows) { const old = B.hours.find((x) => x.source === r.source); if (old) Object.assign(old, r); else B.hours.push({ ...r, tip: null }); }
     for (const t of p_tips) { B.tips = B.tips.filter((x) => x.shift !== t.shift); B.tips.push({ ...t }); }
@@ -173,8 +190,10 @@ const DEMO_BOSS = {
     for (const g of B.groups) { if (g.leader === f.id) g.leader = isTop(t.role) ? null : t.id; if (g.members.includes(f.id)) g.members = [...new Set(g.members.map((id) => (id === f.id ? t.id : id)))].filter((id) => !isTop(personOf(id).role)); g.members = g.members.filter((id) => id !== g.leader); }
     f.active = false; for (const d of B.devices) if (d.person === f.id) d.status = 'off'; demoRanks(); return { ok: true, n, name: t.name };
   },
-  hour_fix({ p_hour, p_min, p_day, p_person }) {
+  hour_fix({ p_hour, p_min, p_day, p_person, p_rate }) {
     const x = B.hours.find((y) => y.source === p_hour), p = p_person ? personOf(p_person) : null; if (!x || (p_person && !p?.active)) return { error: 'gone' };
+    if ((p_day && p_day !== x.day) || (p && p.id !== x.person)) { const all = B.hours.filter((y) => y.shift === x.shift).map((y) => ({ ...y, day: p_day || y.day, person: y === x && p ? p.id : y.person })); if (all.some((y) => demoTwice(y, all.map((z) => z.source)))) return { error: 'twice' }; }
+    if (p_rate && !x.rate) x.rate = p_rate; if (p_min && p_min !== x.min) { delete x.starts; delete x.ends; }
     if (p && p.id !== x.person) { if (B.hours.some((y) => y !== x && y.shift === x.shift && y.person === p.id)) return { error: 'inside' }; x.person = p.id; x.name = p.name; }
     if (p_min) x.min = p_min; if (p_day) for (const y of [...B.hours, ...B.tips]) if (y.shift === x.shift) y.day = p_day; return { ok: true };
   },
@@ -260,7 +279,7 @@ async function demoCall(fn, args) {
 /* ---------- the workers that are not real ---------- */
 const demoMe = () => B.devices.find((d) => d.token === read(KEY_TEAM))?.person || B.asking;
 const botsFree = () => B.people.filter((p) => p.bot && p.active && p.id !== demoMe());
-const canTake = (s) => botsFree().filter((p) => !inside(s).some((k) => k.person === p.id) && !clash(s, p.id));
+const canTake = (s) => botsFree().filter((p) => !inside(s).some((k) => k.person === p.id) && !clash(s, p.id) && !B.picks.some((k) => k.person === p.id && B.shifts.find((x) => x.id === k.shift).day === s.day) && !B.hours.some((x) => x.person === p.id && x.day === s.day));
 const choosable = () => B.shifts.filter((s) => B.weeks[s.week] === 'open' && !started(s));
 const oneOf = (list) => list[Math.floor(Math.random() * list.length)];
 const shiftName = (s) => `${dayName(s.day).split(',')[0]} ${s.title || hoursOf(s)}`;
